@@ -168,7 +168,7 @@ type subagentStageHandler struct {
 	phase  string
 }
 
-func (h *subagentStageHandler) BeforeAgent(ctx context.Context, runCtx *adk.ChatModelAgentContext[*schema.Message]) (context.Context, *adk.ChatModelAgentContext[*schema.Message], error) {
+func (h *subagentStageHandler) BeforeAgent(ctx context.Context, runCtx *adk.ChatModelAgentContext) (context.Context, *adk.ChatModelAgentContext, error) {
 	summary := "只读子任务"
 	if runCtx != nil && runCtx.AgentInput != nil {
 		for i := len(runCtx.AgentInput.Messages) - 1; i >= 0; i-- {

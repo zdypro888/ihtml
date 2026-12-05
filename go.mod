@@ -6,8 +6,8 @@ require (
 	github.com/SherClockHolmes/webpush-go v1.4.0
 	github.com/alicebob/miniredis/v2 v2.38.0
 	github.com/anthropics/anthropic-sdk-go v1.56.0
-	github.com/cloudwego/eino v0.10.0-alpha.12
-	github.com/cloudwego/eino-ext/components/model/claude v0.1.23
+	github.com/cloudwego/eino v0.10.0-alpha.29.0.20261112064244-269a188d3782
+	github.com/cloudwego/eino-ext/components/model/claude v0.1.26
 	github.com/cloudwego/eino-ext/components/model/openai v0.1.13
 	github.com/eino-contrib/jsonschema v1.0.3
 	github.com/go-openapi/jsonpointer v1.0.0

@@ -12,9 +12,9 @@ import (
 	"time"
 
 	"github.com/cloudwego/eino/adk"
-	"github.com/cloudwego/eino/adk/session"
 	"github.com/cloudwego/eino/schema"
 	_ "github.com/lib/pq"
+	"github.com/zdypro888/ihtml/internal/einostoretest"
 )
 
 func testStore(t testing.TB, serializer schema.Serializer) *Store[*schema.Message] {
@@ -47,10 +47,56 @@ func event(id, text string) *adk.SessionEvent[*schema.Message] {
 }
 
 func TestPostgresConformance(t *testing.T) {
-	session.RunConformanceTests[*schema.Message](t, func(t testing.TB) adk.SessionEventStore[*schema.Message] { return testStore(t, nil) }, schema.UserMessage)
-	session.RunSerializerConformanceTests[*schema.Message](t, func(t testing.TB, serializer schema.Serializer) adk.SessionEventStore[*schema.Message] {
-		return testStore(t, serializer)
-	}, schema.UserMessage)
+	einostoretest.Run(t, testStore(t, nil))
+}
+
+type countingSerializer struct {
+	schema.Serializer
+	writes int
+	reads  int
+}
+
+func (s *countingSerializer) Marshal(value any) ([]byte, error) {
+	s.writes++
+	return s.Serializer.Marshal(value)
+}
+
+func (s *countingSerializer) Unmarshal(data []byte, value any) error {
+	s.reads++
+	return s.Serializer.Unmarshal(data, value)
+}
+
+func TestPostgresUsesConfiguredSerializer(t *testing.T) {
+	serializer := &countingSerializer{Serializer: &schema.HumanReadableSerializer{}}
+	einostoretest.Run(t, testStore(t, serializer))
+	if serializer.writes == 0 || serializer.reads == 0 {
+		t.Fatalf("configured serializer was bypassed: writes=%d reads=%d", serializer.writes, serializer.reads)
+	}
+}
+
+func TestPostgresReadsSessionWrittenBeforeEinoUpgrade(t *testing.T) {
+	s := testStore(t, nil)
+	ctx := t.Context()
+	// 该原始字节由 Eino v0.10.0-alpha.12 的 HumanReadableSerializer 生成。
+	const beforeUpgrade = `{"$type":"*_eino_adk_session_event","event_id":"legacy-message","kind":"message","message":{"content":"stored before Eino upgrade","role":"user"},"timestamp":"0001-01-01T00:00:00Z"}`
+	const sessionID = "older-session"
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO ihtml_agent_sessions (namespace, session_id, next_seq) VALUES ($1, $2, 1)`, s.namespace, sessionID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO ihtml_agent_events (namespace, session_id, seq, event_id, kind, payload) VALUES ($1, $2, 1, 'legacy-message', 'message', $3)`, s.namespace, sessionID, []byte(beforeUpgrade)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendEvents(ctx, sessionID, []*adk.SessionEvent[*schema.Message]{event("new-message", "stored after Eino upgrade")}); err != nil {
+		t.Fatal(err)
+	}
+	page, err := s.LoadEvents(ctx, sessionID, &adk.LoadSessionEventsRequest{Limit: 1})
+	if err != nil || len(page.Events) != 1 || page.Next != "legacy-message" || page.Events[0].Message.Content != "stored before Eino upgrade" {
+		t.Fatalf("legacy page: %#v, %v", page, err)
+	}
+	continuation, err := s.LoadEvents(ctx, sessionID, &adk.LoadSessionEventsRequest{After: page.Next})
+	if err != nil || len(continuation.Events) != 1 || continuation.Events[0].EventID != "new-message" {
+		t.Fatalf("continue old session: %#v, %v", continuation, err)
+	}
 }
 
 func TestPostgresIsolationAtomicityAndRestart(t *testing.T) {

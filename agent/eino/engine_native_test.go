@@ -3,6 +3,7 @@ package einoengine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -875,8 +876,19 @@ func TestDeepAgentLoadsSkillContentOnDemand(t *testing.T) {
 		}
 		for _, info := range visible {
 			if info.Name == "skill" {
-				if !strings.Contains(info.Desc, "nbco-skill-9") || strings.Contains(info.Desc, "先核对目标，再执行") {
-					return nil, fmt.Errorf("skill metadata/content boundary is wrong: %q", info.Desc)
+				// 新版 Eino 通过请求内的 reminder 公布技能清单，技能正文仍按需读取。
+				if strings.Contains(info.Desc, "先核对目标，再执行") {
+					return nil, errors.New("skill body leaked into the tool description")
+				}
+				found := false
+				for _, message := range input {
+					found = found || strings.Contains(message.Content, "nbco-skill-9")
+					if strings.Contains(message.Content, "先核对目标，再执行") {
+						return nil, errors.New("skill body loaded before invocation")
+					}
+				}
+				if !found {
+					return nil, errors.New("skill metadata missing from model request")
 				}
 				return schema.AssistantMessage("", []schema.ToolCall{{
 					ID: "skill-1", Type: "function",

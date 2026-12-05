@@ -356,7 +356,7 @@ func TestSubagentHandlerMapsLifecycleToStructuredEvents(t *testing.T) {
 		BaseChatModelAgentMiddleware: &adk.BaseChatModelAgentMiddleware{},
 		budget:                       budget, agent: "ui_inspector", phase: "inspect",
 	}
-	ctx, runCtx, err := handler.BeforeAgent(context.Background(), &adk.ChatModelAgentContext[*schema.Message]{
+	ctx, runCtx, err := handler.BeforeAgent(context.Background(), &adk.ChatModelAgentContext{
 		AgentInput: &adk.AgentInput{Messages: []*schema.Message{schema.UserMessage("检查首页报错")}},
 	})
 	if err != nil || runCtx == nil {

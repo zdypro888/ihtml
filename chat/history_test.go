@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/cloudwego/eino/adk"
-	adksession "github.com/cloudwego/eino/adk/session"
 	"github.com/cloudwego/eino/schema"
+	"github.com/zdypro888/ihtml/internal/einostoretest"
 )
 
 func historyEvent(id, content string) *adk.SessionEvent[*schema.Message] {
@@ -21,14 +21,12 @@ func historyEvent(id, content string) *adk.SessionEvent[*schema.Message] {
 }
 
 func TestBoundedHistoryEinoConformance(t *testing.T) {
-	adksession.RunConformanceTests(t, func(testing.TB) adk.SessionEventStore[*schema.Message] {
-		return newBoundedSessionStore(historyLimits{
-			maxSessions: -1,
-			maxEvents:   -1,
-			maxBytes:    -1,
-			idleTTL:     -1,
-		})
-	}, schema.UserMessage)
+	einostoretest.Run(t, newBoundedSessionStore(historyLimits{
+		maxSessions: -1,
+		maxEvents:   -1,
+		maxBytes:    -1,
+		idleTTL:     -1,
+	}))
 }
 
 func TestBoundedHistoryPrunesOldestEvents(t *testing.T) {
