@@ -117,7 +117,7 @@ func TaskProgressHistory(info agent.TaskInfo, recordUpdatedAt time.Time) (ToolHi
 	}
 	status := ""
 	switch info.State {
-	case "queued", "running", "cancelling":
+	case "paused", "queued", "running", "cancelling":
 		status = ihtml.ChatToolRunning
 	case "completed":
 		status = ihtml.ChatToolAccepted

@@ -706,3 +706,7 @@ SDK 注入 `authorization_request`、`authorization_execute`、`authorization_st
 同一请求续办时，较早答复收纳在“处理过程 → 阶段性说明”，主区保留最新答复。单项失败的折叠摘要显示具体步骤和公开原因，完整记录仍可展开；实时与历史使用同一渲染路径。
 
 授权续办区分“授权已生效”和“业务已执行”：有效授权内的剩余操作继续沿原 id 调用执行原语，只有范围或固定参数变化才重新确认。同主体、会话和执行代次的精确等价提案复用原记录，目标顺序和参数中的目标示例不影响匹配，其他字段与权限不变。会话内的提案检查/创建串行化，实际业务编排与并发仍由 AI 决定。授权查询保留结构化公开状态与目标分页，不能将授权 active 解释为目标已完成。
+
+### 可选的后台任务面板
+
+`mountChat` 传入 `tasks: { title, list({cursor,signal}), control({id,version,action,signal}) }`。list 返回 `{items,cursor?}`，每项为 `{id,version,title,summary,done,total,actions,download?}`。根据服务端状态只提供允许的 pause、resume、cancel、retry。取消需再次确认，下载地址须同源。打开时定期刷新，权限切换会清空。宿主负责授权、版本冲突、作业执行和结果保留。面板从不重放控制请求。

@@ -5451,6 +5451,101 @@
       return {open, close, reset, sync, refreshForeground, refresh: () => opened?load():refreshSummary(), get opened() { return opened; }, get mutating() { return mutating; }};
     }
 
+    // A task may outlive its chat connection. Only the host authorizes actions
+    // and supplies download URLs. Polling never repeats a control request.
+    function taskPanel(config, compose) {
+      const box = el('details','ihtml-jobs'), summary = el('summary','',config.title || '后台任务');
+      const rows = el('div','ihtml-job-list'), note = el('div','ihtml-job-note');
+      note.setAttribute('role','status');
+      box.append(summary,note,rows);
+      compose.append(box);
+      let timer, controller, pending, last = '', confirming = '', cursor = '';
+      const back = [];
+      const labels = {pause:'暂停',resume:'继续',cancel:'取消任务',retry:'重试'};
+      function button(label, fn) {
+        const b = el('button','',label);
+        b.type = 'button';
+        b.onclick = fn;
+        return b;
+      }
+      function render(page) {
+        const fingerprint = JSON.stringify([page,confirming,cursor]);
+        if (last === fingerprint) return;
+        const items = page.items || [];
+        rows.replaceChildren();
+        if (!items.length) rows.append(el('span','','暂无后台任务'));
+        for (const item of items) {
+          const row = el('section','ihtml-job'), actions = el('div','ihtml-job-actions');
+          row.append(el('strong','',item.title),el('span','',item.summary));
+          if (item.total > 0) {
+            const p = el('progress');
+            p.max = item.total; p.value = item.done;
+            p.setAttribute('aria-label',item.title);
+            row.append(p);
+          }
+          for (const action of item.actions || []) {
+            if (!Object.hasOwn(labels,action)) continue;
+            if (action === 'cancel' && confirming === item.id) {
+              actions.append(button('确认取消',()=>run(item,action)),button('返回',()=>{ confirming=''; render(page); }));
+            } else {
+              actions.append(button(labels[action],()=>{
+                if (action === 'cancel') { confirming=item.id; render(page); }
+                else run(item,action);
+              }));
+            }
+          }
+          if (item.download) {
+            const url = new URL(item.download,location.origin);
+            if (url.origin === location.origin && /^https?:$/.test(url.protocol)) {
+              const a = el('a','','导出结果'); a.href=url.href; a.download=''; actions.append(a);
+            }
+          }
+          row.append(actions); rows.append(row);
+        }
+        if (back.length) rows.append(button('上一页',()=>{ cursor=back.pop(); refresh(); }));
+        if (page.cursor) rows.append(button('下一页',()=>{ back.push(cursor); cursor=page.cursor; refresh(); }));
+        last = fingerprint;
+      }
+      async function run(item,action) {
+        if (pending || !box.open) return;
+        controller?.abort(); clearTimeout(timer);
+        const op = pending = new AbortController();
+        rows.inert = true; note.textContent='正在核对任务状态…';
+        try {
+          await config.control({id:item.id,action,version:item.version,signal:op.signal});
+          if (!op.signal.aborted) note.textContent='';
+        } catch (err) {
+          if (!op.signal.aborted) note.textContent=err.message || '操作回执不明，请核对最新状态。';
+        } finally {
+          if (pending === op) { pending=null; rows.inert=false; confirming=''; refresh(); }
+        }
+      }
+      async function refresh() {
+        clearTimeout(timer);
+        if (!box.open || pending || destroyed) return;
+        controller?.abort();
+        const request = controller = new AbortController();
+        try {
+          const page = await config.list({cursor,signal:request.signal});
+          if (!request.signal.aborted) {
+            if (note.dataset.loadError) { note.textContent=''; delete note.dataset.loadError; }
+            render(page);
+          }
+        } catch (err) {
+          if (!request.signal.aborted) { note.textContent=err.message || '任务加载失败'; note.dataset.loadError='1'; }
+        } finally {
+          if (!request.signal.aborted && box.open) timer=setTimeout(refresh,4000);
+        }
+      }
+      function reset() {
+        clearTimeout(timer); controller?.abort(); pending?.abort(); pending=null;
+        rows.inert=false; box.open=false; rows.replaceChildren(); note.textContent='';
+        last=confirming=cursor=''; back.length=0;
+      }
+      box.ontoggle=()=>{ if (box.open) refresh(); else reset(); };
+      return {reset,refresh};
+    }
+
     const chat = {
       enabled: false,
       entry: null,
@@ -5684,6 +5779,10 @@
         sendBtn.onclick = () => (this.active || this.sending || this.backgroundCanStop() ? this.cancel() : this.send());
         const hint = el('div', 'hint', T('composer_hint'));
         hint.id = chatID + '-composer-hint';
+        if (opts.tasks) {
+          this.jobs?.reset();
+          this.jobs=taskPanel(opts.tasks,compose);
+        }
         if (opts.attachments) {
           const config = opts.attachments;
           const bar = el('div', 'ihtml-chat-attachments');
@@ -6466,6 +6565,7 @@
         this.setActive(false);
         if (this.dom) {
           this.dom.input.value = '';
+          this.jobs?.reset();
           this.attachmentFiles = [];
           if (this.attachmentDraft) { this.attachmentDraft.error.textContent = ''; this.attachmentDraft.render(); }
           this.dom.modelInput.value = '';
@@ -6969,7 +7069,7 @@
         // 带外进度必须明确属于原目标；不能落到当前聊天轮次，也不能启动或结束模型运行。
         const flow=typeof ev.flow_id==='string'?ev.flow_id:'',id=typeof ev.task_id==='string'?ev.task_id:'';
         const t=flow&&this.turnsByFlow?.get(flow),state=ev.task_state;
-        if(!t||!id||id.length>256||!['queued','running','cancelling','completed','failed','cancelled','unknown'].includes(state))return;
+        if(!t||!id||id.length>256||!['paused','queued','running','cancelling','completed','failed','cancelled','unknown'].includes(state))return;
         const p=chatTraceCore.progressView(ev.progress),at=Date.parse(ev.tool_updated_at)||Date.parse(p?.updatedAt)||0;
         let rec=t.taskProgress.get(id);
         const terminal=s=>['completed','failed','cancelled','unknown'].includes(s);
@@ -8830,6 +8930,7 @@
       destroy() {
         if (destroyed) return;
         destroyed = true;
+        chat.jobs?.reset();
         chat.sendGeneration++;
         if (chat.contextAbort) chat.contextAbort.abort();
         chat.contextAbort = null;
@@ -9139,6 +9240,7 @@
           opts.routing = opts.routing || (opts.standalone ? 'hash' : 'memory');
           if (opts.routing !== 'memory' && opts.routing !== 'hash') throw new TypeError('ihtml.mount: routing must be "memory" or "hash"');
         }
+        if (opts.tasks != null && (typeof opts.tasks.list !== 'function' || typeof opts.tasks.control !== 'function')) throw new TypeError('ihtml: task list and control callbacks required');
         if (opts.attachments != null) {
           const config = opts.attachments;
           if (!opts[chatOnlyOption] || !Array.isArray(config.choices) || !config.choices.length ||

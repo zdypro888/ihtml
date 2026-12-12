@@ -226,3 +226,18 @@ func TestRestoreTaskProgressUsesAuthoritativeReceiptWithoutMovingAnchor(t *testi
 		t.Fatal("foreign goal replaced source", got)
 	}
 }
+
+func TestHostPausedTaskHistoryRetainsCheckpoint(t *testing.T) {
+	now := time.Now().UTC()
+	info := agent.TaskInfo{ID: "batch", GoalID: "original", Tool: "report", State: "paused", Background: true, Progress: &progress.Snapshot{Message: "On hold", UpdatedAt: now, Counters: []progress.Counter{{Label: "done", Current: 2}}}}
+	record, ok := TaskProgressHistory(info, now)
+	if !ok || record.TaskState != "paused" || record.Progress.Counters[0].Current != 2 || record.Call.RequiresConfirmation {
+		t.Fatalf("invalid paused snapshot: %+v", record)
+	}
+	info.State = "running"
+	info.Progress.UpdatedAt = now.Add(time.Second)
+	next := RestoreTaskProgressHistory(record, info, info.Progress.UpdatedAt)
+	if next.TaskState != "running" || next.FlowID != record.FlowID {
+		t.Fatal("failed to resume on original flow")
+	}
+}
