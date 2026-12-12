@@ -305,7 +305,20 @@ func (e *Engine) RunTurn(ctx context.Context, req *ai.TurnRequest) (turnResult *
 		}
 		msgs = dropLeadingNonUser(msgs)
 	}
-	push(schema.UserMessage(req.UserText))
+	userText := req.UserText
+	if n := len(msgs); len(req.InputAttachments) > 0 && n > 0 && msgs[n-1].Role == schema.User {
+		userText = msgs[n-1].Content + "\n\n" + userText
+		msgs = msgs[:n-1]
+	}
+	userMessage, err := turnUserMessage(userText, req.InputAttachments)
+	if err != nil {
+		return nil, err
+	}
+	if len(userMessage.UserInputMultiContent) != 0 {
+		msgs = append(msgs, userMessage)
+	} else {
+		push(userMessage)
+	}
 
 	runnerConfig := adk.RunnerConfig{
 		Agent:           agent,

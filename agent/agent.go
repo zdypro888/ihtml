@@ -233,6 +233,13 @@ const (
 	ReasoningDisabled ReasoningMode = "disabled"
 )
 
+// InputAttachment is trusted host input, never a browser URL or a provider file ID.
+type InputAttachment struct {
+	Name string
+	MIME string
+	Data []byte
+}
+
 // TurnRequest 一轮对话请求。
 type TurnRequest struct {
 	// RequireApproval enables native suspension for ApprovalRequired tools.
@@ -264,7 +271,8 @@ type TurnRequest struct {
 	// History 本会话既往文本消息（不含本轮），按时间升序。
 	History []Message
 	// UserText 本轮用户输入。
-	UserText string
+	UserText         string
+	InputAttachments []InputAttachment
 	// Model 是本轮使用的模型名覆盖；空值表示使用引擎默认配置。
 	Model string
 	// Tasks 是宿主会话持有的通用后台执行器；nil 不暴露后台调度工具。

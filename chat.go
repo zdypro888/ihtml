@@ -115,6 +115,14 @@ type ChatMessage struct {
 	Content string `json:"content"`
 }
 
+// ChatAttachment carries one prepared input part. The authenticated host must
+// validate the declared MIME and enforce its own input budget.
+type ChatAttachment struct {
+	Name string `json:"name"`
+	MIME string `json:"mime"`
+	Data []byte `json:"data"`
+}
+
 // ChatClientViewport 描述前端视口, 供 AI 做屏幕自适应。
 type ChatClientViewport struct {
 	Width            int    `json:"width,omitempty"`
@@ -125,10 +133,12 @@ type ChatClientViewport struct {
 
 // ChatClientPage 描述当前页面状态(路径/标题/可见文本), 属不可信数据。
 type ChatClientPage struct {
-	QueryFilters []ChatQueryFilter `json:"query_filters,omitempty"`
-	Path         string            `json:"path,omitempty"`
-	Title        string            `json:"title,omitempty"`
-	VisibleText  string            `json:"visible_text,omitempty"`
+	SelectedIDs   []int64           `json:"selected_ids,omitempty"`
+	SelectedCount int               `json:"selected_count,omitempty"`
+	QueryFilters  []ChatQueryFilter `json:"query_filters,omitempty"`
+	Path          string            `json:"path,omitempty"`
+	Title         string            `json:"title,omitempty"`
+	VisibleText   string            `json:"visible_text,omitempty"`
 }
 
 type ChatQueryFilter struct {
@@ -181,11 +191,12 @@ type ChatClientInspection struct {
 type ChatClientEvent struct {
 	// RequestID is a client idempotency hint, not identity or authorization.
 	// Hosts must namespace it by authenticated user and validate its length.
-	RequestID string        `json:"request_id,omitempty"`
-	Type      string        `json:"type"`
-	ProbeID   string        `json:"probe_id,omitempty"`
-	Messages  []ChatMessage `json:"messages,omitempty"`
-	Model     string        `json:"model,omitempty"`
+	RequestID   string           `json:"request_id,omitempty"`
+	Type        string           `json:"type"`
+	ProbeID     string           `json:"probe_id,omitempty"`
+	Messages    []ChatMessage    `json:"messages,omitempty"`
+	Attachments []ChatAttachment `json:"attachments,omitempty"`
+	Model       string           `json:"model,omitempty"`
 	// AgentMode 为空或 fast 时走低延迟单 Agent；deep 仅在服务端显式开启后可用。
 	AgentMode     string            `json:"agent_mode,omitempty"`
 	ToolsEnabled  *bool             `json:"tools_enabled,omitempty"`

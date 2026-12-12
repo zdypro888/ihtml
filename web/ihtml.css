@@ -2265,3 +2265,9 @@ html.ihtml-standalone .ihtml-app { min-height: 100vh; }
 .ihtml-root .t-review-pages {display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .ihtml-root .t-review-pages small {color:var(--ui-text-muted)}
 .ihtml-root .t-review-pages .ui-btn {min-height:40px;padding:6px 10px}
+
+.ihtml-chat-attachments { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; }
+.ihtml-chat-attachments button { min-width: 0; min-height: 32px; padding: 4px 9px; color: var(--ui-text); background: var(--ui-surface); border: 1px solid var(--ui-line); font-size: 12px; }
+.ihtml-chat-attachment-list { display: flex; flex-wrap: wrap; min-width: 0; gap: 4px; }
+.ihtml-chat-attachments .ihtml-chat-attachment-chip { max-width: 225px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ihtml-chat-attachment-error:not(:empty) { flex-basis: 100%; color: var(--ui-err); font-size: 12px; }

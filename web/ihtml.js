@@ -5684,6 +5684,56 @@
         sendBtn.onclick = () => (this.active || this.sending || this.backgroundCanStop() ? this.cancel() : this.send());
         const hint = el('div', 'hint', T('composer_hint'));
         hint.id = chatID + '-composer-hint';
+        if (opts.attachments) {
+          const config = opts.attachments;
+          const bar = el('div', 'ihtml-chat-attachments');
+          const list = el('div', 'ihtml-chat-attachment-list');
+          const error = el('span', 'ihtml-chat-attachment-error');
+          error.setAttribute('role', 'status');
+          const render = () => {
+            list.replaceChildren();
+            for (const file of this.attachmentFiles || []) {
+              const video = file.type.startsWith('video/') || /\.(mp4|mov|webm|m4v)$/i.test(file.name);
+              const chip = el('button', 'ihtml-chat-attachment-chip', file.name + (video && config.videoHint ? ' · ' + config.videoHint : '') + ' ×');
+              chip.type = 'button';
+              chip.setAttribute('aria-label', config.removeLabel + ' ' + file.name);
+              chip.onclick = () => {
+                this.attachmentFiles = this.attachmentFiles.filter(item => item !== file);
+                error.textContent = '';
+                render(); this.syncChatControls();
+              };
+              list.append(chip);
+            }
+          };
+          this.attachmentDraft = { bar, error, render };
+          this.attachmentFiles = [];
+          for (const choice of config.choices) {
+            const picker = el('input');
+            picker.type = 'file';
+            picker.accept = choice.accept || '';
+            picker.multiple = choice.multiple === true;
+            if (choice.capture) picker.setAttribute('capture', choice.capture);
+            picker.hidden = true;
+            const button = el('button', '', choice.label);
+            button.type = 'button';
+            button.onclick = () => picker.click();
+            picker.onchange = () => {
+              const files = Array.from(picker.files || []);
+              picker.value = '';
+              if (!files.length || this.sending || this.active || this.attachmentDraft?.bar !== bar) return;
+              if (this.attachmentFiles.length + files.length > config.maxFiles) {
+                error.textContent = config.tooManyMessage;
+                return;
+              }
+              this.attachmentFiles.push(...files);
+              error.textContent = '';
+              render(); this.syncChatControls();
+            };
+            bar.append(button, picker);
+          }
+          bar.append(list, error);
+          compose.append(bar);
+        }
         compose.append(input, hint);
         foot.append(compose, sendBtn);
 
@@ -6044,7 +6094,8 @@
         this.dom.foot.setAttribute('aria-busy', String(busy));
         this.dom.sendBtn.textContent = busy ? T('stop') : T('send');
         this.dom.sendBtn.classList.toggle('stop', busy);
-        this.dom.sendBtn.disabled = unavailable || !!this.history?.mutating || (!busy && !this.dom.input.value.trim());
+        this.dom.sendBtn.disabled = unavailable || !!this.history?.mutating || (!busy && !this.dom.input.value.trim() && !this.attachmentFiles?.length);
+        for (const button of this.attachmentDraft?.bar.querySelectorAll('button') || []) button.disabled = unavailable || busy;
         this.dom.newBtn.disabled = authRefreshing || !!this.history?.mutating;
         this.dom.modelInput.disabled = busy;
         this.dom.freshBtn.disabled = busy || !!this.modelPromise;
@@ -6415,6 +6466,8 @@
         this.setActive(false);
         if (this.dom) {
           this.dom.input.value = '';
+          this.attachmentFiles = [];
+          if (this.attachmentDraft) { this.attachmentDraft.error.textContent = ''; this.attachmentDraft.render(); }
           this.dom.modelInput.value = '';
           this.dom.dataList.replaceChildren();
           this.model = '';
@@ -6484,6 +6537,11 @@
             mode: viewport.mode === 'mobile' || viewport.mode === 'pc' ? viewport.mode : context.viewport.mode,
           },
           page: { path, title: text(page.title, context.page.title, 300), visible_text: text(page.visible_text, context.page.visible_text, 1800),
+            ...(Array.isArray(page.selected_ids) && page.selected_ids.length ? {
+              selected_count: page.selected_ids.length,
+              selected_ids: page.selected_ids.length <= 1024 && page.selected_ids.every(id => Number.isSafeInteger(id) && id > 0)
+                ? [...new Set(page.selected_ids)] : [],
+            } : {}),
             query_filters: (Array.isArray(page.query_filters) ? page.query_filters : []).slice(0, 32)
               .filter(filter => filter && typeof filter.name === 'string' && typeof filter.value === 'string' && !isTechnicalSecretKey(filter.name))
               .map(filter => ({ name: clip(filter.name, 96), value: clip(filter.value, 320) })) },
@@ -6617,7 +6675,9 @@
           if (typeof value !== 'string') throw new TypeError('ihtml.chat.send: text must be a string');
           this.dom.input.value = value;
         }
-        const text = this.dom.input.value.trim();
+        const files = this.attachmentFiles?.slice() || [];
+        const typed = this.dom.input.value.trim();
+        const text = typed || (files.length ? opts.attachments.defaultPrompt : '');
         if (!text || text.length > 65536) return false;
         this.sending = true;
         const generation = ++this.sendGeneration;
@@ -6633,6 +6693,18 @@
           const clientContext = await this.resolveContext(contextAbort.signal);
           if(operationIDs?.length)clientContext.operation_ids=[...operationIDs];
           if (destroyed || epoch !== requestEpoch || user !== resolvedUser || generation !== this.sendGeneration || contextAbort.signal.aborted || !this.enabled || authRefreshing) return false;
+          let attachments;
+          if (files.length) {
+            this.attachmentDraft.error.textContent = '';
+            try {
+              attachments = await boundedChatHook(() => opts.attachments.prepare(files, contextAbort.signal), contextAbort.signal, 60000);
+              if (!Array.isArray(attachments) || !attachments.length) throw new Error(opts.attachments.failureMessage);
+            } catch (error) {
+              if (!contextAbort.signal.aborted) this.attachmentDraft.error.textContent = error?.message || opts.attachments.failureMessage;
+              return false;
+            }
+            if (destroyed || epoch !== requestEpoch || user !== resolvedUser || generation !== this.sendGeneration || contextAbort.signal.aborted || !this.enabled || authRefreshing) return false;
+          }
           // The input is the source of truth. `change` is not guaranteed to fire
           // before Enter submits (and programmatic fills only emit `input`), so a
           // stale cached model must never be sent while another value is visible.
@@ -6644,9 +6716,10 @@
           if (this.dom.input.value.trim() === text) this.dom.input.value = '';
           this.resizeComposer();
           const um = el('article', 'ihtml-msg user');
-          um._displayMessage = { role: 'user', content: text, contentFormat: 'text' };
+          const displayedText = files.length ? text + '\n\n' + files.map(file => file.name).join('、') : text;
+          um._displayMessage = { role: 'user', content: displayedText, contentFormat: 'text' };
           um.appendChild(el('div', 'author', T('author_user')));
-          um.appendChild(el('div', 'content', text));
+          um.appendChild(el('div', 'content', displayedText));
           this.starters?.remove();
           this.log.appendChild(um);
           this.setFollowing(true);
@@ -6662,11 +6735,16 @@
             type: 'user_message',
             request_id: Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join(''),
             messages: [{ role: 'user', content: text }],
+            attachments,
             model: pendingTurn.requestModel,
             agent_mode: pendingTurn.agentMode,
             tools_enabled: true,
             client_context: clientContext,
           }));
+          if (files.length) {
+            this.attachmentFiles = [];
+            this.attachmentDraft.render();
+          }
           return true;
         } catch (e) {
           if (generation === this.sendGeneration && !(e && e.stale) && !(pendingTurn && pendingTurn.cancelled)) {
@@ -8869,12 +8947,155 @@
     refresh();
     return { refresh, destroy() { if (destroyed) return; destroyed = true; clearTimeout(timer); controller?.abort(); doc.removeEventListener('visibilitychange', visibility); window.removeEventListener('focus', refresh); } };
   }
-  const compatibilityReservedKeys = new Set(['version', 'mounted', 'instances', 'mount', 'mountChat', 'observeNotifications', '__primary']);
+  function chatAttachments() {
+    const fileMIMEs = {
+        pdf: 'application/pdf',
+        docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+        txt: 'text/plain', md: 'text/plain', csv: 'text/plain', tsv: 'text/plain',
+        json: 'text/plain', log: 'text/plain',
+    };
+    const imageExt = /\.(jpe?g|png|webp|gif|bmp|heic|heif)$/i;
+    const videoExt = /\.(mp4|mov|m4v|webm)$/i;
+    const totalBytes = 4 * 1024 * 1024;
+    function mediaReady(target, event, signal) {
+        return new Promise((resolve, reject) => {
+            const timer = window.setTimeout(() => failed(), 8000);
+            const cleanup = () => {
+                clearTimeout(timer);
+                target.removeEventListener(event, ready);
+                target.removeEventListener('error', failed);
+                signal.removeEventListener('abort', aborted);
+            };
+            const ready = () => { cleanup(); resolve(); };
+            const failed = () => { cleanup(); reject(new Error('浏览器无法读取这个媒体文件。')); };
+            const aborted = () => { cleanup(); reject(signal.reason); };
+            target.addEventListener(event, ready, { once: true });
+            target.addEventListener('error', failed, { once: true });
+            signal.addEventListener('abort', aborted, { once: true });
+            if (signal.aborted)
+                aborted();
+        });
+    }
+    function imageData(source, width, height, longestSide) {
+        if (!(width && height))
+            throw new Error('媒体文件没有可读取的画面。');
+        const scale = Math.min(1, longestSide / Math.max(width, height));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(width * scale));
+        canvas.height = Math.max(1, Math.round(height * scale));
+        const context = canvas.getContext('2d');
+        if (!context)
+            throw new Error('浏览器无法处理图片。');
+        context.fillStyle = '#fff';
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        context.drawImage(source, 0, 0, canvas.width, canvas.height);
+        return canvas.toDataURL('image/jpeg', 0.82).split(',')[1];
+    }
+    function readBase64(blob) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result).split(',')[1]);
+            reader.onerror = () => reject(new Error('读取附件失败，请重新选择。'));
+            reader.readAsDataURL(blob);
+        });
+    }
+    async function picture(file, signal) {
+        if (file.size > 20 * 1024 * 1024)
+            throw new Error('图片不能超过 20 MB。');
+        const url = URL.createObjectURL(file);
+        try {
+            const image = new Image();
+            const ready = mediaReady(image, 'load', signal);
+            image.src = url;
+            await ready;
+            return { name: file.name, mime: 'image/jpeg', data: imageData(image, image.naturalWidth, image.naturalHeight, 1600) };
+        }
+        finally {
+            URL.revokeObjectURL(url);
+        }
+    }
+    async function videoFrames(file, signal) {
+        if (file.size > 80 * 1024 * 1024)
+            throw new Error('视频不能超过 80 MB。');
+        const url = URL.createObjectURL(file);
+        const video = document.createElement('video');
+        video.preload = 'auto';
+        video.muted = true;
+        video.playsInline = true;
+        try {
+            const ready = mediaReady(video, 'loadedmetadata', signal);
+            video.src = url;
+            await ready;
+            const duration = video.duration;
+            if (!Number.isFinite(duration) || duration <= 0)
+                throw new Error('无法读取视频时长。');
+            const frames = [];
+            const times = [0.15, 0.5, 0.85].map(fraction => duration * fraction);
+            for (const time of times) {
+                const seek = mediaReady(video, 'seeked', signal);
+                video.currentTime = time;
+                await seek;
+                frames.push({ name: file.name, mime: 'image/jpeg', data: imageData(video, video.videoWidth, video.videoHeight, 1000) });
+            }
+            const note = new Blob([`视频 ${file.name}，时长 ${duration.toFixed(1)} 秒。以下三张图按时间排列，采样时刻为 ${times.map(time => time.toFixed(1)).join('、')} 秒。未上传音轨。`]);
+            return [{ name: file.name, mime: 'text/plain', data: await readBase64(note) }, ...frames];
+        }
+        finally {
+            video.removeAttribute('src');
+            video.load();
+            URL.revokeObjectURL(url);
+        }
+    }
+    return {
+        choices: [
+            { label: '拍照', accept: 'image/*', capture: 'environment' },
+            { label: '相册 · 图片/视频', accept: 'image/*,video/*', multiple: true },
+            { label: '文件', accept: Object.keys(fileMIMEs).map(ext => '.' + ext).join(','), multiple: true },
+        ],
+        maxFiles: 4,
+        videoHint: '仅发送三帧画面，无音频',
+        removeLabel: '移除附件',
+        tooManyMessage: '每轮最多发送 4 个附件。',
+        failureMessage: '附件处理失败，请重新选择。',
+        defaultPrompt: '请查看并概述这些附件。',
+        async prepare(files, signal) {
+            const result = [];
+            for (const file of files) {
+                signal.throwIfAborted();
+                if (!file.size)
+                    throw new Error('附件为空，请重新选择。');
+                if (file.type.startsWith('image/') || imageExt.test(file.name)) {
+                    result.push(await picture(file, signal));
+                }
+                else if (file.type.startsWith('video/') || videoExt.test(file.name)) {
+                    result.push(...await videoFrames(file, signal));
+                }
+                else {
+                    const mime = fileMIMEs[file.name.split('.').at(-1)?.toLowerCase() || ''];
+                    if (!mime)
+                        throw new Error('请选择 PDF、Office 文档或文本文件。');
+                    if (file.size > (mime === 'text/plain' ? 64 * 1024 : totalBytes))
+                        throw new Error('文件超过大小上限，请缩小后再发送。');
+                    result.push({ name: file.name, mime, data: await readBase64(file) });
+                }
+                const size = result.reduce((sum, part) => sum + (part.data.length * 3 / 4) - (part.data.match(/=+$/)?.[0].length || 0), 0);
+                if (size > totalBytes)
+                    throw new Error('处理后的附件超过 4 MB，请分批发送。');
+            }
+            signal.throwIfAborted();
+            return result;
+        },
+    };
+  }
+  const compatibilityReservedKeys = new Set(['version', 'mounted', 'instances', 'mount', 'mountChat', 'chatAttachments', 'observeNotifications', '__primary']);
   const globalAPI = {
     version: '0.6.0',
     mounted: false,
     __primary: null,
     observeNotifications,
+    chatAttachments,
     instances: () => Array.from(liveInstances),
     mountChat(hostEl, options = {}) {
       return globalAPI.mount(hostEl, options, chatOnlyOption);
@@ -8917,6 +9138,15 @@
           if (Array.isArray(opts.messageOrigins)) opts.messageOrigins = opts.messageOrigins.slice();
           opts.routing = opts.routing || (opts.standalone ? 'hash' : 'memory');
           if (opts.routing !== 'memory' && opts.routing !== 'hash') throw new TypeError('ihtml.mount: routing must be "memory" or "hash"');
+        }
+        if (opts.attachments != null) {
+          const config = opts.attachments;
+          if (!opts[chatOnlyOption] || !Array.isArray(config.choices) || !config.choices.length ||
+              config.choices.length > 4 || config.choices.some(choice => !choice || typeof choice.label !== 'string') ||
+              !Number.isInteger(config.maxFiles) || config.maxFiles < 1 || config.maxFiles > 16 ||
+              typeof config.defaultPrompt !== 'string' || !config.defaultPrompt.trim() ||
+              typeof config.prepare !== 'function') throw new TypeError('ihtml: invalid chat attachment configuration');
+          opts.attachments = { ...config, choices: config.choices.map(choice => ({ ...choice })) };
         }
         for (const name of ['onChatEvent', 'contextProvider', 'beforeConfirm', 'reviewFieldLabel', 'verificationLinks']) {
           if (opts[name] != null && typeof opts[name] !== 'function') throw new TypeError('ihtml: ' + name + ' must be a function');

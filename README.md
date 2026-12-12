@@ -104,6 +104,8 @@ const offTheme = assistant.theme.onChange(theme => observeTheme(theme));
 // 页面离开时 assistant.destroy()；换用户时 await assistant.refreshAuth()。
 ```
 
+`mountChat` 的宿主可以提供 `attachments` 选项：`choices` 定义相机、相册或文件等浏览器选择器，`maxFiles` 定义数量，`defaultPrompt` 提供仅发送附件时的提问。选择器只在明确发送时调用 `prepare(files, signal)`；返回的 `{name, mime, data}`（data 为 Base64）随当前 WebSocket 用户事件发送。宿主负责身份、内容校验、字节预算、格式转换和留存。Eino 宿主可将校验后的内容交给 `agent.TurnRequest.InputAttachments`；目前支持文本、图片以及 Responses 接口原生 PDF，可直接使用 `attachments: ihtml.chatAttachments()`，配合 Go 端 `attachment.Prepare` 和 `attachment.WSReadLimit`。默认每轮最多四个附件，转换后合计 4 MiB。视频只在浏览器提取三个时间点的画面，不发送原视频和声音。
+
 `mountChat` 与工作区公开相同的 `theme.get/set/onChange`；主题更新保留当前对话、连接和待确认卡，各实例独立处理系统明暗。`set(patch,{persist:false})` 禁止将改动写回远端主题；挂载时提供宿主 `theme` 配置的实例由宿主管理，不写本地或远端主题。订阅返回取消函数，销毁后不再通知。设置面板手动选择深浅模式时，会清除固定背景／正文配色以恢复自适应调色板，保留主色、字体和圆角；直接调用 `theme.set` 仍保留未指定字段。
 
 #### 可选能力：接入时逐项核对

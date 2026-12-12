@@ -238,6 +238,11 @@ func responsesInput(messages []*schema.Message) ([]any, error) {
 					return nil, errors.New("responses image has no image payload")
 				}
 				content = append(content, map[string]any{"type": "input_image", "image_url": part.Image.URL})
+			case schema.ChatMessagePartTypeFileURL:
+				if part.File == nil || part.File.URL == nil || !strings.HasPrefix(*part.File.URL, "data:application/pdf;base64,") {
+					return nil, errors.New("responses file requires a PDF data URL")
+				}
+				content = append(content, map[string]any{"type": "input_file", "filename": part.File.Name, "file_data": part.File.URL})
 			default:
 				return nil, fmt.Errorf("unsupported Responses input part %q", part.Type)
 			}
