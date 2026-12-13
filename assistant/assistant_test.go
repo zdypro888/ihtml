@@ -35,7 +35,12 @@ func (r *recorder) emit(ev ihtml.ChatStreamEvent) error {
 	r.mu.Lock()
 	r.events = append(r.events, ev)
 	r.mu.Unlock()
-	r.notify <- struct{}{}
+	// Readers always inspect events. Coalesce redundant wake-ups so a
+	// slow test observer never blocks the producer being measured.
+	select {
+	case r.notify <- struct{}{}:
+	default:
+	}
 	return nil
 }
 func (r *recorder) snapshot() []ihtml.ChatStreamEvent {

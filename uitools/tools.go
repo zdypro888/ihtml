@@ -12,13 +12,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/zdypro888/ihtml"
+	"github.com/zdypro888/ihtml/internal/nilcheck"
 )
 
 // Runtime contains request-bound capabilities. Never construct Service from client identity.
@@ -48,18 +48,6 @@ func (r *Runtime) formatTime(at time.Time) string {
 	return at.Format(time.RFC3339)
 }
 
-func invalidService(s ihtml.ScopedService) bool {
-	if s == nil {
-		return true
-	}
-	v := reflect.ValueOf(s)
-	switch v.Kind() {
-	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
-		return v.IsNil()
-	}
-	return false
-}
-
 var ErrCodePolicyRequired = errors.New("uitools: host code policy required")
 var ErrInvalidRuntime = errors.New("uitools: invalid runtime or operation")
 
@@ -84,7 +72,7 @@ type Draft struct {
 }
 
 func (t Tool) Read(ctx context.Context, r *Runtime, raw json.RawMessage) (Result, error) {
-	if ctx == nil || r == nil || invalidService(r.Service) || t.read == nil {
+	if ctx == nil || r == nil || nilcheck.IsNil(r.Service) || t.read == nil {
 		return Result{}, ErrInvalidRuntime
 	}
 	if err := ctx.Err(); err != nil {
@@ -93,7 +81,7 @@ func (t Tool) Read(ctx context.Context, r *Runtime, raw json.RawMessage) (Result
 	return t.read(ctx, r, raw)
 }
 func (t Tool) Prepare(ctx context.Context, r *Runtime, raw json.RawMessage) (Draft, error) {
-	if ctx == nil || r == nil || invalidService(r.Service) || t.prepare == nil {
+	if ctx == nil || r == nil || nilcheck.IsNil(r.Service) || t.prepare == nil {
 		return Draft{}, ErrInvalidRuntime
 	}
 	if err := ctx.Err(); err != nil {
@@ -102,7 +90,7 @@ func (t Tool) Prepare(ctx context.Context, r *Runtime, raw json.RawMessage) (Dra
 	return t.prepare(ctx, r, raw)
 }
 func (t Tool) Apply(ctx context.Context, r *Runtime, raw json.RawMessage) (string, error) {
-	if ctx == nil || r == nil || invalidService(r.Service) || t.apply == nil {
+	if ctx == nil || r == nil || nilcheck.IsNil(r.Service) || t.apply == nil {
 		return "", ErrInvalidRuntime
 	}
 	if err := ctx.Err(); err != nil {

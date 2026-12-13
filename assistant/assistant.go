@@ -10,16 +10,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/zdypro888/ihtml/authorization"
-	"github.com/zdypro888/ihtml/progress"
-	"reflect"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/zdypro888/ihtml"
 	"github.com/zdypro888/ihtml/agent"
+	"github.com/zdypro888/ihtml/authorization"
 	"github.com/zdypro888/ihtml/confirmation"
+	"github.com/zdypro888/ihtml/internal/nilcheck"
+	"github.com/zdypro888/ihtml/progress"
 )
 
 // ToolResultView 是宿主显式脱敏后的显示投影；原始 Handler 返回值默认永不发送到浏览器。
@@ -95,7 +95,7 @@ func NewChecked(cfg Config) (*Backend, error) {
 		copyScope := *cfg.ScopeApproval
 		cfg.ScopeApproval = &copyScope
 	}
-	if isNil(cfg.Engine) {
+	if nilcheck.IsNil(cfg.Engine) {
 		return nil, errors.New("assistant: Engine is required")
 	}
 	if cfg.PrepareTurn == nil {
@@ -176,18 +176,6 @@ func NewChecked(cfg Config) (*Backend, error) {
 		cfg.NativeConfirmation = &c
 	}
 	return &Backend{cfg: cfg}, nil
-}
-
-func isNil(v any) bool {
-	if v == nil {
-		return true
-	}
-	r := reflect.ValueOf(v)
-	switch r.Kind() {
-	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
-		return r.IsNil()
-	}
-	return false
 }
 
 func cloneModels(m ihtml.ChatModels) ihtml.ChatModels {
@@ -1126,13 +1114,8 @@ func (p *projection) delta(text string, host func(string)) {
 		if host != nil {
 			host(text)
 		}
-		if text == p.snapshot {
-			return
-		}
-		delta := text
-		if strings.HasPrefix(text, p.snapshot) {
-			delta = strings.TrimPrefix(text, p.snapshot)
-		} else {
+		delta, appended := strings.CutPrefix(text, p.snapshot)
+		if !appended {
 			p.send(ihtml.ChatStreamEvent{Type: ihtml.ChatStreamAssistantReset})
 		}
 		p.snapshot = text

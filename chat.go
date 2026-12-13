@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/zdypro888/ihtml/progress"
 	"io"
 	"net/http"
 	"net/url"
@@ -15,11 +14,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 
+	"github.com/zdypro888/ihtml/internal/jsonsize"
 	"github.com/zdypro888/ihtml/internal/nilcheck"
+	"github.com/zdypro888/ihtml/progress"
 )
 
 // 对话走 WebSocket, 线格式与 casino admin AI 助手保持一致,
@@ -780,45 +780,11 @@ func (b *chatWSJSONBudget) add(n int64) error {
 // allocating a second escaped copy. It can reject an obviously overlong string
 // in O(1), and otherwise scans at most the configured sub-MiB frame budget.
 func (b *chatWSJSONBudget) addString(value string) error {
-	if int64(len(value)) > b.remaining-2 {
+	n, ok := jsonsize.String(value, b.remaining)
+	if !ok {
 		return errChatWSUnsafeJSON
 	}
-	if err := b.add(2); err != nil { // surrounding quotes
-		return err
-	}
-	for index := 0; index < len(value); {
-		char := value[index]
-		if char < utf8.RuneSelf {
-			encoded := int64(1)
-			switch char {
-			case '\\', '"', '\b', '\f', '\n', '\r', '\t':
-				encoded = 2
-			case '<', '>', '&':
-				encoded = 6
-			default:
-				if char < 0x20 {
-					encoded = 6
-				}
-			}
-			if err := b.add(encoded); err != nil {
-				return err
-			}
-			index++
-			continue
-		}
-		r, size := utf8.DecodeRuneInString(value[index:])
-		encoded := int64(size)
-		if r == utf8.RuneError && size == 1 {
-			encoded = 6 // encoding/json replaces invalid UTF-8 with \ufffd
-		} else if r == '\u2028' || r == '\u2029' {
-			encoded = 6
-		}
-		if err := b.add(encoded); err != nil {
-			return err
-		}
-		index += size
-	}
-	return nil
+	return b.add(n)
 }
 
 func (b *chatWSJSONBudget) addRaw(value json.RawMessage) error {
@@ -1068,7 +1034,7 @@ func preflightChatStreamEvent(event ChatStreamEvent, maxBytes uint64, limits cha
 	}
 	// Field names, punctuation, booleans and numeric fields of the fixed event
 	// envelope. Variable-length values are accounted exactly below.
-	if err := budget.add(2048); err != nil {
+	if err := budget.add(jsonsize.ChatEnvelopeBytes); err != nil {
 		return err
 	}
 	for _, value := range []string{
