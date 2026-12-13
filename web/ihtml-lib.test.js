@@ -1256,3 +1256,40 @@ test('framework cancellation summary follows display locale without replacing bu
  assert.equal(chatTrace.toolView(call,{tool_status:'cancelled',tool_summary:'Cancelled; not executed.'},makeT('zh')).summary,'已撤销，操作未执行。');
  assert.equal(chatTrace.toolView(call,{tool_status:'cancelled',tool_summary:'original business explanation'},makeT('zh')).summary,'original business explanation');
 });
+
+test('UTF-8 clipping fits an exact byte budget, including astral characters and isolated surrogates', () => {
+  const encoder = new TextEncoder();
+  for (const input of ['汉字 A\n☃🪴🚀', 'x\ud800y\udc00z', '👋🏽e\u0301', '']) {
+    for (let budget = 0; budget <= encoder.encode(input).length + 1; budget++) {
+      let expected = '';
+      for (const point of input) {
+        if (encoder.encode(expected + point).length > budget) break;
+        expected += point;
+      }
+      assert.deepEqual(chatContent.clipUTF8(input, budget), {
+        text: expected, bytes: encoder.encode(expected).length, truncated: expected !== input,
+      });
+    }
+  }
+});
+
+test('task pages validate identity and restrict controls and exports to the host contract', () => {
+  const { page } = window.__ihtmlLib.chatJobs;
+  const origin = 'https://host.test';
+  const result = page({cursor:'next', items: [
+    {id:'active', version:0, title:'Prepare', actions:['pause','pause','unsafe','cancel'], done:20, total:12, download:'/report'},
+    {id:0, actions:['resume'], done:-1, total:Infinity, download:'//other.test/report'},
+  ]}, origin);
+  assert.equal(result.cursor, 'next');
+  assert.deepEqual(result.items[0], {id:'active', version:0, title:'Prepare', summary:'', done:12, total:12,
+    actions:['pause','cancel'], download:'https://host.test/report'});
+  assert.deepEqual(result.items[1].actions, [], 'a version is required to control a job');
+  assert.equal(result.items[1].done, 0);
+  assert.equal(result.items[1].download, '');
+  for (const download of ['javascript:void(0)', 'https://u@host.test/x', 'blob:https://host.test/id', 'http://[', '']) {
+    assert.equal(page({items:[{id:'id', download}]}, origin).items[0].download, '');
+  }
+  for (const invalid of [{}, {items:[null]}, {items:[{id:''}]}, {items:[{id:1}, {id:1}]}]) {
+    assert.throws(() => page(invalid, origin), TypeError);
+  }
+});

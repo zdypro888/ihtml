@@ -34,6 +34,9 @@
       cancellation_ack_timeout: '未收到服务器撤销回执，执行状态未知。请重新连接后再确认。', cancellation_failed: '撤销失败，执行状态未确认。',
       confirm_expired: '确认授权已过期，不能再用此卡发起操作。已提交过的请求请核对原记录。', expires_in: '剩余', expires_at: '到期', review_confirmation_request: '请只核对本次选中的原操作记录：先查询这些记录及原任务的最新状态，对仍需执行的原范围重新预览并生成有效确认卡。已执行或结果未知的操作不得重复提交。本次仅核对，不代表批准任何变更。', restore_confirmation: '核对并恢复确认', restore_confirmation_hint: '历史记录不包含执行授权。先核对原操作，再生成有效确认卡；此步骤不会批准变更。', refresh_confirmation: '刷新预览', refresh_confirmation_request: '请继续原请求：先核对原任务，刷新过期预览并生成新的确认卡；不要重复提交已执行或结果未知的操作。',
       params_title: '操作参数', debug_title: '调试详情', tools_called: '调用 {n} 个工具',
+      jobs_title: '后台任务', jobs_pause: '暂停', jobs_resume: '继续', jobs_cancel: '取消任务', jobs_back: '返回',
+      jobs_confirm: '确认取消', jobs_export: '导出结果', jobs_previous: '上一页', jobs_next: '下一页', jobs_empty: '暂无后台任务',
+      jobs_failed: '暂时无法读取任务。', jobs_checking: '正在核对任务状态…', jobs_unknown: '操作结果尚未确认，请核对最新状态。',
       background_task_progress:'后台：{name} · {message}',background_tasks_progress:'后台进度 · {n} 项',background_tasks_count:'已报告 {n} 项后台进度',background_task_waiting:'正在等待后台结果，收到后继续处理',task_last_progress:'最后进度：{message}',task_state_paused:'已暂停',task_state_queued:'等待执行',task_state_running:'进行中',task_state_cancelling:'正在停止',task_state_completed:'调用已返回',task_state_failed:'调用失败',task_state_cancelled:'已取消',task_state_unknown:'结果待核对',
       answer_versions_window:'当前视图只保留最近64条阶段说明；较早内容以宿主保存的历史为准。',answer_versions:'阶段性说明 · {n} 条',answer_versions_count:'{n} 条阶段说明',answer_versions_note:'以下是任务较早阶段的说明；当前状态请以最新答复和操作回执为准。', process_steps: '处理过程', trace_completed: '本轮处理结束', agent_continuing:'正在继续处理原请求', background_call_returned:'后台调用已返回（{id}），业务结果以原回执为准', trace_tool_count: '{n} 条工具记录', trace_elapsed: '{n}秒', trace_elapsed_minutes:'{m}分{s}秒', trace_elapsed_hours:'{h}小时{m}分', steps_completed: '已完成 {n} 个步骤', tools_running: '正在执行 {n} 项', answering: '正在整理回答',
       reasoning_step: '分析摘要 {n}', reasoning_streaming: '正在分析', reasoning_complete: '分析完成', technical_details: '技术详情',
@@ -159,6 +162,9 @@
       cancellation_ack_timeout: 'No cancellation acknowledgement was received; execution status is unknown. Reconnect before taking further action.', cancellation_failed: 'Cancellation failed; execution status is not confirmed.',
       confirm_expired: 'Authorization expired; this card can no longer start an operation. Check the original records for any previously submitted request.', expires_in: 'Time left', expires_at: 'Expires', review_confirmation_request: 'Only review the selected original operation records: check their latest state and original tasks, then refresh previews and issue valid confirmation cards for the original scope that still needs work. Do not resubmit completed or unknown operations. This is a review request, not approval for any change.', restore_confirmation: 'Review and restore confirmation', restore_confirmation_hint: 'History carries no execution authority. Review the original operations before issuing fresh confirmation cards; this does not approve changes.', refresh_confirmation: 'Refresh preview', refresh_confirmation_request: 'Continue the original request: verify the original task, refresh the expired preview and issue a new confirmation card. Do not repeat completed or unknown operations.',
       params_title: 'Parameters', debug_title: 'Debug', tools_called: '{n} tool calls',
+      jobs_title: 'Background tasks', jobs_pause: 'Pause', jobs_resume: 'Resume', jobs_cancel: 'Cancel task', jobs_back: 'Back',
+      jobs_confirm: 'Confirm cancellation', jobs_export: 'Export result', jobs_previous: 'Previous', jobs_next: 'Next', jobs_empty: 'No background tasks',
+      jobs_failed: 'Tasks are unavailable right now.', jobs_checking: 'Checking task status…', jobs_unknown: 'Outcome unconfirmed. Check the latest task status.',
       background_task_progress:'Background: {name} · {message}',background_tasks_progress:'Background progress · {n} items',background_tasks_count:'{n} reported background updates',background_task_waiting:'Waiting for background results before continuing',task_last_progress:'Last progress: {message}',task_state_paused:'Paused',task_state_queued:'Queued',task_state_running:'Running',task_state_cancelling:'Stopping',task_state_completed:'Call returned',task_state_failed:'Call failed',task_state_cancelled:'Cancelled',task_state_unknown:'Outcome unconfirmed',
       answer_versions_window:'This view retains the latest 64 stage updates. Earlier content depends on host history retention.',answer_versions:'Stage updates · {n}',answer_versions_count:'{n} stage updates',answer_versions_note:'These updates describe earlier stages of this task. Check the latest answer and operation receipts for the current status.', process_steps: 'Process', trace_completed: 'Turn finished', agent_continuing:'Continuing the original request', background_call_returned:'Background call returned ({id}); check the original receipt for the business outcome', trace_tool_count: '{n} tool records', trace_elapsed: '{n}s', trace_elapsed_minutes:'{m}m {s}s', trace_elapsed_hours:'{h}h {m}m', steps_completed: '{n} steps completed', tools_running: '{n} running', answering: 'Preparing the answer',
       reasoning_step: 'Reasoning step {n}', reasoning_streaming: 'Analyzing', reasoning_complete: 'Analysis complete', technical_details: 'Technical details',
@@ -279,7 +285,6 @@
     const HTML_TAGS = new Set(('article section header footer aside div span p br hr h1 h2 h3 h4 h5 h6 blockquote ' +
       'ul ol li dl dt dd table caption colgroup col thead tbody tfoot tr th td pre code strong em b i u s del ins a ' +
       'details summary figure figcaption time mark kbd samp var cite abbr q data progress meter').split(' '));
-    const encoder = typeof TextEncoder === 'function' ? new TextEncoder() : null;
     const linkTextFilters = (() => {
       try {
         return {
@@ -391,22 +396,17 @@
     function clipUTF8(value, maxBytes) {
       const text = String(value == null ? '' : value);
       const limit = Math.max(0, Math.floor(Number(maxBytes) || 0));
-      if (!encoder) {
-        const clipped = text.slice(0, limit);
-        return { text: clipped, bytes: clipped.length, truncated: clipped.length < text.length };
+      // Count the same scalar values as TextEncoder without allocating an
+      // encoded copy of every token (or repeatedly encoding large prefixes).
+      let end = 0, bytes = 0;
+      while (end < text.length && bytes < limit) {
+        const point = text.codePointAt(end);
+        const width = point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
+        if (bytes + width > limit) break;
+        bytes += width;
+        end += width === 4 ? 2 : 1;
       }
-      const encoded = encoder.encode(text);
-      if (encoded.length <= limit) return { text, bytes: encoded.length, truncated: false };
-      let low = 0;
-      let high = Math.min(text.length, limit);
-      while (low < high) {
-        const mid = Math.ceil((low + high) / 2);
-        if (encoder.encode(text.slice(0, mid)).length <= limit) low = mid;
-        else high = mid - 1;
-      }
-      if (low > 0 && /[\uD800-\uDBFF]/.test(text.charAt(low - 1))) low--;
-      const clipped = text.slice(0, low);
-      return { text: clipped, bytes: encoder.encode(clipped).length, truncated: true };
+      return { text: end === text.length ? text : text.slice(0, end), bytes, truncated: end < text.length };
     }
 
     function compactLinkLabel(value, maxCodePoints = 320) {
@@ -3141,6 +3141,39 @@
     });
   })();
 
+  // Normalize display data from the task host. No action can be inferred
+  // from progress text or an unversioned row.
+  const chatJobs = (() => {
+    const supported = new Set(['pause', 'resume', 'cancel', 'retry']);
+    const identifier = value => (typeof value === 'string' && value.trim().length > 0) || Number.isSafeInteger(value);
+    function download(value, origin) {
+      if (typeof value !== 'string' || !value.trim()) return '';
+      try {
+        const url = new URL(value, origin);
+        if (url.origin === origin && /^https?:$/.test(url.protocol) && !url.username && !url.password) return url.href;
+      } catch { /* An invalid export URL must not hide the task list. */ }
+      return '';
+    }
+    function page(result, origin) {
+      if (!Array.isArray(result?.items)) throw new TypeError('ihtml: invalid task page');
+      const ids = new Set();
+      const items = result.items.map(item => {
+        if (!identifier(item?.id) || ids.has(item.id)) throw new TypeError('ihtml: expected unique task IDs');
+        ids.add(item.id);
+        const actions = identifier(item.version) && Array.isArray(item.actions)
+          ? [...new Set(item.actions.filter(action => supported.has(action)))] : [];
+        const total = Number.isFinite(item.total) && item.total > 0 ? item.total : 0;
+        return {
+          id:item.id, version:item.version, title:String(item.title ?? ''), summary:String(item.summary ?? ''),
+          total, done:Number.isFinite(item.done) ? Math.min(total, Math.max(0, item.done)) : 0,
+          actions, download:download(item.download, origin),
+        };
+      });
+      return {items, cursor:identifier(result.cursor) ? result.cursor : ''};
+    }
+    return Object.freeze({page});
+  })();
+
   // 只保护输入法确认所在的按键周期，不能用固定延时吞掉用户下一次独立回车。
   const chatComposer = {
     create() {
@@ -3169,5 +3202,5 @@
     },
   };
 
-  window.__ihtmlLib = { makeT, fmt, util, chart, template, chatAgent, chatTrace, chatContent, chatComposer, itemLayout, runtime };
+  window.__ihtmlLib = { makeT, fmt, util, chart, template, chatAgent, chatTrace, chatContent, chatComposer, chatJobs, itemLayout, runtime };
 })();

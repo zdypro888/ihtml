@@ -1,8 +1,7 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),path=require('node:path');
-const {chromium}=require('playwright');
+const testBrowser = require('./test-browser');
 global.window={};require('./ihtml-lib.js');const {chatTrace,makeT}=window.__ihtmlLib;
-let browser;test.before(async()=>{browser=await chromium.launch({headless:true})});test.after(async()=>{await browser?.close()});
 
 test('review collections preserve every scalar target, redact values, and detect same-sized changes',()=>{
  const targets=Array.from({length:1000},(_,i)=>'target-'+i);targets[999]='api_key=PRIVATE';
@@ -22,6 +21,7 @@ test('JSON text only normalizes plain target identifiers for review display',()=
 });
 
 async function fixture(t,width){
+ const browser = await testBrowser();
  const page=await browser.newPage({viewport:{width,height:1000}});t.after(()=>page.close());const failures=[];page.on('pageerror',e=>failures.push(e.message));t.after(()=>assert.deepEqual(failures,[]));
  await page.route('**/*',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><div id="a"></div><div id="b"></div>'}));await page.goto('https://host.test');
  await page.evaluate(()=>{

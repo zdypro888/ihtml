@@ -172,6 +172,79 @@
   // 按 shell 规则转义，避免诱导用户复制执行被篡改的命令。
   const shellQuote = (value) => "'" + String(value).replace(/'/g, "'\"'\"'") + "'";
 
+  function staleRequestError() {
+    const err = new Error('ihtml: stale request');
+    err.stale = true;
+    return err;
+  }
+
+  // Settle even if a host ignores its AbortSignal or rejects without a reason.
+  // The caller owns the controller and releases it at the end of the operation.
+  function boundedChatHook(invoke, signal, timeoutMS = 5000) {
+    return new Promise((resolve, reject) => {
+      if (signal.aborted) return reject(staleRequestError());
+      let settled = false;
+      const finish = (settle, value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        signal.removeEventListener('abort', abort);
+        settle(value);
+      };
+      const abort = () => finish(reject, staleRequestError());
+      const timer = timeoutMS > 0 ? setTimeout(() => finish(reject, new Error('ihtml: host callback unavailable')), timeoutMS) : 0;
+      signal.addEventListener('abort', abort, { once: true });
+      Promise.resolve().then(() => {
+        if (signal.aborted) throw staleRequestError();
+        return invoke();
+      }).then(value => finish(resolve, value), error => finish(reject, error ?? new Error('ihtml: host callback failed')));
+    });
+  }
+
+  function panelVisible(panel) {
+    if (doc.visibilityState === 'hidden' || !panel.isConnected) return false;
+    if (typeof panel.checkVisibility === 'function') return panel.checkVisibility({checkOpacity:true, checkVisibilityCSS:true});
+    return panel.getClientRects().length > 0 && getComputedStyle(panel).visibility === 'visible';
+  }
+
+  // Track the panel and its visibility boundaries, never its changing
+  // contents. This also handles a chat embedded inside a hidden host tab.
+  function watchPanelVisibility(panel, refresh) {
+    let last = panelVisible(panel);
+    const check = () => {
+      const visible = panelVisible(panel);
+      if (visible === last) return;
+      last = visible;
+      refresh();
+    };
+    const observer = typeof MutationObserver === 'function' ? new MutationObserver(check) : null;
+    for (let el = panel; observer && el; el = el.parentElement) {
+      observer.observe(el, {attributes:true, attributeFilter:['style','class','hidden']});
+    }
+    const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(check) : null;
+    resize?.observe(panel);
+    const visibility = () => {
+      last = panelVisible(panel);
+      refresh();
+    };
+    // At the style mutation an opening drawer may still have opacity 0.
+    // Finishing the fade changes neither attributes nor geometry. Observe
+    // the boundary only, ignoring motion inside the panel and elsewhere.
+    const motion = event => {
+      if (event.target?.contains?.(panel)) check();
+    };
+    const endings = ['transitionend', 'transitioncancel', 'animationend', 'animationcancel'];
+    const root = panel.getRootNode();
+    for (const name of endings) root.addEventListener(name, motion, true);
+    doc.addEventListener('visibilitychange', visibility);
+    return () => {
+      doc.removeEventListener('visibilitychange', visibility);
+      for (const name of endings) root.removeEventListener(name, motion, true);
+      observer?.disconnect();
+      resize?.disconnect();
+    };
+  }
+
   function createInstance(hostEl, opts) {
     const instanceID = ++instanceSeq;
     const instanceKey = newInstanceKey(instanceID);
@@ -186,90 +259,12 @@
     const T = lib.makeT(opts.locale || navigator.language, opts.strings);
     const templateCore = lib.template;
     const itemLayoutCore = lib.itemLayout;
-    const chatTraceCore = lib.chatTrace || null;
-    const chatContentCore = lib.chatContent || (() => {
-      const formats = new Set(['auto', 'html', 'markdown', 'text']);
-      const normalize = (value) => {
-        const raw = String(value == null ? '' : value).trim().toLowerCase();
-        return !raw ? 'auto' : (formats.has(raw) ? raw : 'text');
-      };
-      const encoder = typeof TextEncoder === 'function' ? new TextEncoder() : null;
-      const linkFilters = (() => {
-        try {
-          return {
-            whitespace: new RegExp('\\p{White_Space}+', 'gu'),
-            invisible: new RegExp('[\\p{Default_Ignorable_Code_Point}\\u2800]+', 'gu'),
-            marks: new RegExp('\\p{Mark}+', 'gu'),
-          };
-        } catch {
-          return {
-            whitespace: /\s+/g,
-            invisible: /[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0]+/g,
-            marks: /[\u0300-\u036f\u0483-\u0489\u0591-\u05bd\u05bf\u05c1-\u05c2\u0610-\u061a\u064b-\u065f\u0670]+/g,
-          };
-        }
-      })();
-      return {
-        normalizeFormat: normalize,
-        mergeFormat: (current, incoming, reset) => {
-          const base = reset ? 'auto' : normalize(current);
-          return base !== 'auto' || incoming == null || String(incoming).trim() === '' ? base : normalize(incoming);
-        },
-        finalizeFormat: (current, incoming) => {
-          const base = normalize(current);
-          return incoming == null || String(incoming).trim() === '' ? base : normalize(incoming);
-        },
-        doneSnapshot: (event) => {
-          const present = !!event && Object.prototype.hasOwnProperty.call(event, 'message') && typeof event.message === 'string';
-          return { present, message: present ? event.message : '' };
-        },
-        resolveFormat: (format, value) => {
-          const resolved = normalize(format);
-          if (resolved !== 'auto') return resolved;
-          return /<\s*\/?\s*(?:article|section|div|span|p|h[1-6]|blockquote|ul|ol|li|dl|table|thead|tbody|tr|th|td|pre|code|strong|em|a|details|summary|figure)\b/i.test(String(value || '')) ? 'html' : 'markdown';
-        },
-        clipUTF8: (value, max) => {
-          const source = String(value == null ? '' : value);
-          const limit = Math.max(0, Math.floor(Number(max) || 0));
-          if (!encoder) {
-            const text = source.slice(0, limit);
-            return { text, bytes: text.length, truncated: text.length < source.length };
-          }
-          const encoded = encoder.encode(source);
-          if (encoded.length <= limit) return { text: source, bytes: encoded.length, truncated: false };
-          let low = 0; let high = Math.min(source.length, limit);
-          while (low < high) {
-            const middle = Math.ceil((low + high) / 2);
-            if (encoder.encode(source.slice(0, middle)).length <= limit) low = middle;
-            else high = middle - 1;
-          }
-          if (low > 0 && /[\uD800-\uDBFF]/.test(source.charAt(low - 1))) low--;
-          const text = source.slice(0, low);
-          return { text, bytes: encoder.encode(text).length, truncated: true };
-        },
-        compactLinkLabel: (value, max) => {
-          let label = String(value == null ? '' : value);
-          try { label = label.normalize('NFKC'); } catch { /* explicit fallback ranges remain active */ }
-          label = label.replace(linkFilters.invisible, '').replace(linkFilters.whitespace, ' ').trim();
-          const visible = !!label.replace(linkFilters.marks, '').trim();
-          const points = Array.from(label);
-          const limit = Math.max(2, Math.min(1024, Math.floor(Number(max) || 320)));
-          const truncated = points.length > limit;
-          if (truncated) label = points.slice(0, limit - 1).join('') + '…';
-          return { text: label, visible, truncated };
-        },
-        markdownToHTML: (value) => '<p>' + String(value || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>') + '</p>',
-      };
-    })();
-    const chatAgentCore = lib.chatAgent || {
-      normalizeModes: () => ['fast'], selectMode: () => 'fast',
-      requestSnapshot: (_modes, _preferred, model, modelSelect) => ({ agentMode: 'fast', model: modelSelect ? String(model || '') : '' }),
-      cancelToolEvent: (call) => ({ type: 'cancel_tool', tool_call: call && typeof call === 'object' ? call : null }),
-      cancelAckMatches: (call, ev) => !!call && !!ev && !!call.confirmation_nonce && ev.confirmation_nonce === call.confirmation_nonce && (!call.id && !ev.tool_id || !!call.id && ev.tool_id === call.id),
-      streamRenderDelay: (last, now) => Math.max(0, 80 - Math.max(0, Number(now || 0) - Number(last || 0))),
-      initialState: () => ({ mode: 'fast', plan: [], agents: {}, budget: null, manualPaused: false }),
-      project: (state) => state, budgetParts: () => ({ modelCalls: 0, maxModelCalls: 0, subtasks: 0, maxSubtasks: 0, toolCalls: 0, maxToolCalls: 0 }),
-    };
+    // Both the HTTP bundle and embedded hosts load the matching helpers.
+    // One implementation owns formatting, stream bounds and confirmations.
+    const { chatTrace: chatTraceCore, chatContent: chatContentCore, chatAgent: chatAgentCore } = lib;
+    if (!lib.runtime || !chatTraceCore || !chatContentCore || !chatAgentCore) {
+      throw new Error('ihtml: load the matching ihtml-lib.js before ihtml.js');
+    }
 
     /* ---------- 生命周期: 全部全局副作用登记 disposer, destroy() 时回收 ---------- */
     let destroyed = false;
@@ -472,26 +467,6 @@
       if (typeof opts.connectionAuth === 'function') return String(await opts.connectionAuth() || '');
       return typeof opts.connectionAuth === 'string' ? opts.connectionAuth : '';
     }
-    function boundedChatHook(invoke, signal, timeoutMS = 5000) {
-      return new Promise((resolve, reject) => {
-        let timer; let settled = false;
-        const finish = (error, value) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          signal.removeEventListener('abort', abort);
-          if (error) reject(error); else resolve(value);
-        };
-        const abort = () => finish(staleRequestError());
-        signal.addEventListener('abort', abort, { once: true });
-        timer = setTimeout(() => { finish(new Error('ihtml: host callback unavailable')); }, timeoutMS);
-        Promise.resolve().then(() => {
-          if (signal.aborted) throw staleRequestError();
-          return invoke();
-        }).then((value) => finish(null, value), (error) => finish(error));
-      });
-    }
-
     /* ---------- 事件总线 ---------- */
     const busMap = new Map();
     const bus = {
@@ -552,11 +527,6 @@
       });
       stateQueue = run.catch(() => {});
       return run;
-    }
-    function staleRequestError() {
-      const err = new Error('ihtml: stale request');
-      err.stale = true;
-      return err;
     }
     const isStaleError = (err) => !!(err && (err.stale || err.staleApply));
     function invalidateRequests() {
@@ -5168,6 +5138,36 @@
       turn.renderFrame = 0;
     }
 
+    function clearAnswerStream(turn, format) {
+      cancelAssistantRender(turn);
+      turn.text = '';
+      turn.textBytes = 0;
+      turn.textTruncated = false;
+      turn.contentFormat = chatContentCore.mergeFormat('auto', format, true);
+      turn.lastRenderAt = 0;
+      turn.answerFinal = false;
+      turn.answerStale = false;
+      turn.answer.replaceChildren();
+      turn.answer.hidden = false;
+      turn.answer.classList.remove('streaming');
+      turn.answer.removeAttribute('data-content-format');
+      turn.answer.style.display = 'none';
+      if (turn.lastKind === 'answer') turn.lastKind = '';
+    }
+
+    function renderAnswerStream(turn) {
+      const { answer, text, contentFormat, textTruncated } = turn;
+      // Only explicit plain text is append-only. Auto, Markdown and HTML
+      // can reinterpret earlier tokens and must go through the full sanitizer.
+      const node = answer.firstChild;
+      if (contentFormat === 'text' && !textTruncated && answer.dataset.contentFormat === 'text' &&
+          node?.nodeType === Node.TEXT_NODE && node === answer.lastChild && node.length <= text.length) {
+        node.appendData(text.slice(node.length));
+        return;
+      }
+      replaceAssistantPreservingView(answer, renderAssistant(text, contentFormat, answer, textTruncated));
+    }
+
     // 稳定会话号: 存 sessionStorage, 断线/刷新重连恢复上下文; 新会话=换号
     function chatSessionID(renew) {
       let id = '';
@@ -5356,7 +5356,7 @@
       };
       const alive = (id, abort) => !destroyed && opened && id === generation && !abort.signal.aborted && !authRefreshing;
       // 外层抽屉/窗口隐藏不会改变 opened；只有实际可见的通知面板才能确认已读。
-      const paneVisible=()=>document.visibilityState!=='hidden'&&(typeof pane.checkVisibility==='function'?pane.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}):pane.getClientRects().length>0&&getComputedStyle(pane).visibility==='visible');
+      const paneVisible = () => panelVisible(pane);
       const failure = (error, id, abort) => {
         if (!alive(id, abort)) return;
         // 不输出回调异常原文，避免 HTTP/认证错误携带宿主敏感信息。
@@ -5437,113 +5437,230 @@
       const poll = kind==='notifications'?setInterval(refreshSummary,30000):0;
       if(poll)void refreshSummary();
       const refreshVisibility=()=>{if(opened&&paneVisible())void load();else void refreshSummary();};
-      const visibilityObserver=kind==='notifications'&&typeof IntersectionObserver==='function'?new IntersectionObserver(refreshVisibility):null;
-      visibilityObserver?.observe(pane);
-      // display/hidden 在两帧之间往返时，IntersectionObserver 可以合并掉变化。
-      // 只观察外层可见性边界，不因通知正文或样式重绘反复加载，更不能把隐藏内容标记已读。
-      let hostWasVisible=paneVisible();
-      const hostVisibilityObserver=kind==='notifications'&&typeof MutationObserver==='function'?new MutationObserver(()=>{
-        const visible=paneVisible();if(visible===hostWasVisible)return;hostWasVisible=visible;refreshVisibility();
-      }):null;
-      for(let ancestor=pane;hostVisibilityObserver&&ancestor;ancestor=ancestor.parentElement)hostVisibilityObserver.observe(ancestor,{attributes:true,attributeFilter:['style','class','hidden']});
-      if(poll)document.addEventListener('visibilitychange',refreshVisibility);
-      addDisposer(()=>{if(poll){clearInterval(poll);document.removeEventListener('visibilitychange',refreshVisibility);}visibilityObserver?.disconnect();hostVisibilityObserver?.disconnect();summaryAbort?.abort();reset();});
+      const unwatch = poll ? watchPanelVisibility(pane, refreshVisibility) : null;
+      addDisposer(() => {
+        if (poll) clearInterval(poll);
+        unwatch?.();
+        summaryAbort?.abort();
+        reset();
+      });
       return {open, close, reset, sync, refreshForeground, refresh: () => opened?load():refreshSummary(), get opened() { return opened; }, get mutating() { return mutating; }};
     }
 
-    // A task may outlive its chat connection. Only the host authorizes actions
-    // and supplies download URLs. Polling never repeats a control request.
-    function taskPanel(config, compose) {
-      const box = el('details','ihtml-jobs'), summary = el('summary','',config.title || '后台任务');
-      const rows = el('div','ihtml-job-list'), note = el('div','ihtml-job-note');
-      note.setAttribute('role','status');
-      box.append(summary,note,rows);
-      compose.append(box);
-      let timer, controller, pending, last = '', confirming = '', cursor = '';
-      const back = [];
-      const labels = {pause:'暂停',resume:'继续',cancel:'取消任务',retry:'重试'};
-      function button(label, fn) {
-        const b = el('button','',label);
-        b.type = 'button';
-        b.onclick = fn;
-        return b;
+    // Tasks outlive a chat connection. Reads are disposable, but controls
+    // are sent exactly once and are always followed by a fresh host read.
+    function taskPanel(config, parent) {
+      const box = el('section', 'ihtml-jobs');
+      const heading = el('div', 'ihtml-job-heading');
+      const summary = button(config.title || T('jobs_title'), () => setOpen(!opened));
+      summary.className = 'ihtml-job-toggle';
+      summary.setAttribute('aria-expanded', 'false');
+      const note = el('div', 'ihtml-job-note');
+      const rows = el('div', 'ihtml-job-list');
+      const empty = el('span', 'ihtml-job-empty', T('jobs_empty'));
+      const pager = el('div', 'ihtml-job-actions');
+      const previous = button(T('jobs_previous'), () => refresh(back.at(-1), -1));
+      const next = button(T('jobs_next'), () => refresh(nextCursor, 1));
+      const retry = button(T('history_retry'), () => refresh(failedPage?.target, failedPage?.direction));
+      const labels = {pause:T('jobs_pause'), resume:T('jobs_resume'), cancel:T('jobs_cancel'), retry:T('retry')};
+      const back = [], views = new Map();
+      let cursor = '', nextCursor = '', confirming = null;
+      let timer, read, control, failedPage, opened = false, visible = false, uncertain = false;
+      note.setAttribute('role', 'status');
+      rows.id = 'ihtml-jobs-' + instanceID;
+      rows.tabIndex = 0;
+      rows.setAttribute('role', 'region');
+      rows.setAttribute('aria-label', summary.textContent);
+      summary.setAttribute('aria-controls', rows.id);
+      pager.append(previous, next);
+      retry.hidden = pager.hidden = empty.hidden = rows.hidden = note.hidden = true;
+      heading.append(summary, retry, pager);
+      box.append(heading, note, rows, empty);
+      parent.prepend(box);
+
+      function button(label, action) {
+        const node = el('button', '', label);
+        node.type = 'button';
+        node.onclick = () => { if (node.isConnected && !node.disabled && !node.closest('[inert]')) action(); };
+        return node;
       }
-      function render(page) {
-        const fingerprint = JSON.stringify([page,confirming,cursor]);
-        if (last === fingerprint) return;
-        const items = page.items || [];
-        rows.replaceChildren();
-        if (!items.length) rows.append(el('span','','暂无后台任务'));
-        for (const item of items) {
-          const row = el('section','ihtml-job'), actions = el('div','ihtml-job-actions');
-          row.append(el('strong','',item.title),el('span','',item.summary));
-          if (item.total > 0) {
-            const p = el('progress');
-            p.max = item.total; p.value = item.done;
-            p.setAttribute('aria-label',item.title);
-            row.append(p);
+      function newRow() {
+        const row = el('section', 'ihtml-job');
+        const title = el('strong'), detail = el('span'), progress = el('progress');
+        const actions = el('div', 'ihtml-job-actions');
+        row.append(title, detail, progress, actions);
+        return {row, title, detail, progress, actions};
+      }
+      function showActions(view) {
+        const {item, actions} = view;
+        const confirm = confirming?.id === item.id && confirming.version === item.version;
+        const signature = JSON.stringify([item.actions, item.download, confirm]);
+        if (view.signature === signature) return;
+        view.signature = signature;
+        const hadFocus = actions.contains(doc.activeElement);
+        actions.replaceChildren();
+        for (const action of item.actions) {
+          if (action !== 'cancel') {
+            actions.append(button(labels[action], () => run(view.item, action)));
+          } else if (confirm) {
+            const yes = button(T('jobs_confirm'), () => run(view.item, action));
+            yes.className = 'ihtml-job-confirm';
+            actions.append(yes, button(T('jobs_back'), () => setConfirmation(null)));
+          } else {
+            actions.append(button(labels[action], () => setConfirmation(view.item)));
           }
-          for (const action of item.actions || []) {
-            if (!Object.hasOwn(labels,action)) continue;
-            if (action === 'cancel' && confirming === item.id) {
-              actions.append(button('确认取消',()=>run(item,action)),button('返回',()=>{ confirming=''; render(page); }));
-            } else {
-              actions.append(button(labels[action],()=>{
-                if (action === 'cancel') { confirming=item.id; render(page); }
-                else run(item,action);
-              }));
-            }
-          }
-          if (item.download) {
-            const url = new URL(item.download,location.origin);
-            if (url.origin === location.origin && /^https?:$/.test(url.protocol)) {
-              const a = el('a','','导出结果'); a.href=url.href; a.download=''; actions.append(a);
-            }
-          }
-          row.append(actions); rows.append(row);
         }
-        if (back.length) rows.append(button('上一页',()=>{ cursor=back.pop(); refresh(); }));
-        if (page.cursor) rows.append(button('下一页',()=>{ back.push(cursor); cursor=page.cursor; refresh(); }));
-        last = fingerprint;
-      }
-      async function run(item,action) {
-        if (pending || !box.open) return;
-        controller?.abort(); clearTimeout(timer);
-        const op = pending = new AbortController();
-        rows.inert = true; note.textContent='正在核对任务状态…';
-        try {
-          await config.control({id:item.id,action,version:item.version,signal:op.signal});
-          if (!op.signal.aborted) note.textContent='';
-        } catch (err) {
-          if (!op.signal.aborted) note.textContent=err.message || '操作回执不明，请核对最新状态。';
-        } finally {
-          if (pending === op) { pending=null; rows.inert=false; confirming=''; refresh(); }
+        if (item.download) {
+          const link = el('a', '', T('jobs_export'));
+          link.href = item.download;
+          link.download = '';
+          actions.append(link);
         }
+        actions.hidden = !actions.childElementCount;
+        if (hadFocus) (actions.querySelector('.ihtml-job-confirm') || summary).focus({preventScroll:true});
       }
-      async function refresh() {
+      function setConfirmation(item) {
+        const prior = confirming;
+        confirming = item;
+        if (prior && views.has(prior.id)) showActions(views.get(prior.id));
+        if (item) showActions(views.get(item.id));
+      }
+      function render(items) {
+        if (!items.some(item => item.id === confirming?.id && item.version === confirming.version && item.actions.includes('cancel'))) confirming = null;
+        const ids = new Set(items.map(item => item.id));
+        for (const [id, view] of views) {
+          if (!ids.has(id)) { view.row.remove(); views.delete(id); }
+        }
+        items.forEach((item, index) => {
+          const view = views.get(item.id) || newRow();
+          views.set(item.id, view);
+          const {row,title,detail,progress} = view;
+          if (rows.children[index] !== row) rows.insertBefore(row, rows.children[index] || null);
+          const old = view.item;
+          view.item = item;
+          if (old?.title !== item.title) {
+            title.textContent = item.title;
+            progress.setAttribute('aria-label', item.title);
+          }
+          if (old?.summary !== item.summary) {
+            detail.textContent = item.summary;
+            detail.hidden = !item.summary;
+          }
+          if (old?.total !== item.total || old?.done !== item.done) {
+            progress.hidden = !item.total;
+            if (item.total) { progress.max = item.total; progress.value = item.done; }
+          }
+          showActions(view);
+        });
+        empty.hidden = !!items.length;
+        previous.hidden = !back.length;
+        next.hidden = nextCursor === '';
+        pager.hidden = previous.hidden && next.hidden;
+      }
+
+      function canRead() {
+        return !destroyed && !authRefreshing && opened && panelVisible(box);
+      }
+      function stopRead() {
         clearTimeout(timer);
-        if (!box.open || pending || destroyed) return;
-        controller?.abort();
-        const request = controller = new AbortController();
+        read?.abort();
+        read = null;
+        pager.inert = false;
+      }
+      async function refresh(target = cursor, direction = 0) {
+        if (!canRead() || control || (read && !direction)) return;
+        stopRead();
+        const request = read = new AbortController();
+        pager.inert = !!direction;
         try {
-          const page = await config.list({cursor,signal:request.signal});
-          if (!request.signal.aborted) {
-            if (note.dataset.loadError) { note.textContent=''; delete note.dataset.loadError; }
-            render(page);
+          const page = await boundedChatHook(() => config.list({cursor:target, signal:request.signal}), request.signal, 30000);
+          if (read !== request || !canRead()) return;
+          const {items, cursor:following} = lib.chatJobs.page(page, location.origin);
+          // Commit the cursor and the rendered page together. A failed read
+          // must not skip a page or push an extra history entry.
+          if (direction) {
+            if (direction > 0) back.push(cursor); else back.pop();
+            cursor = target;
+            confirming = null;
+            rows.scrollTop = 0;
           }
-        } catch (err) {
-          if (!request.signal.aborted) { note.textContent=err.message || '任务加载失败'; note.dataset.loadError='1'; }
+          nextCursor = following !== cursor && !back.includes(following) ? following : '';
+          render(items);
+          rows.inert = false;
+          failedPage = null;
+          retry.hidden = true;
+          note.textContent = uncertain ? T('jobs_unknown') : '';
+        } catch {
+          if (read !== request || !canRead()) return;
+          failedPage = {target, direction};
+          note.textContent = T('jobs_failed');
+          retry.hidden = false;
         } finally {
-          if (!request.signal.aborted && box.open) timer=setTimeout(refresh,4000);
+          request.abort();
+          if (read === request) {
+            read = null;
+            pager.inert = false;
+            // A timed retry must target the same page as the manual retry.
+            if (canRead()) timer = setTimeout(() => refresh(failedPage?.target, failedPage?.direction), 4000);
+          }
+        }
+      }
+      async function run(item, action) {
+        if (control || rows.inert || !canRead() || views.get(item.id)?.item !== item ||
+            !item.actions.includes(action) || (action === 'cancel' && (confirming?.id !== item.id || confirming.version !== item.version))) return;
+        stopRead();
+        const request = control = new AbortController();
+        rows.inert = pager.inert = true;
+        retry.hidden = true;
+        note.textContent = T('jobs_checking');
+        uncertain = false;
+        try {
+          await boundedChatHook(() => config.control({id:item.id, action, version:item.version, signal:request.signal}), request.signal, 120000);
+        } catch {
+          if (control === request) uncertain = true;
+        } finally {
+          request.abort();
+          if (control === request) {
+            control = null;
+            setConfirmation(null);
+            note.textContent = uncertain ? T('jobs_unknown') : '';
+            void refresh();
+          }
         }
       }
       function reset() {
-        clearTimeout(timer); controller?.abort(); pending?.abort(); pending=null;
-        rows.inert=false; box.open=false; rows.replaceChildren(); note.textContent='';
-        last=confirming=cursor=''; back.length=0;
+        stopRead();
+        control?.abort();
+        control = confirming = failedPage = null;
+        uncertain = rows.inert = false;
+        setOpen(false);
+        views.clear();
+        rows.replaceChildren();
+        note.textContent = cursor = nextCursor = '';
+        retry.hidden = pager.hidden = empty.hidden = true;
+        back.length = 0;
       }
-      box.ontoggle=()=>{ if (box.open) refresh(); else reset(); };
-      return {reset,refresh};
+      function setOpen(value) {
+        opened = value;
+        summary.setAttribute('aria-expanded', String(value));
+        parent.classList.toggle('has-open-jobs', value);
+        rows.hidden = note.hidden = !value;
+        if (!value) {
+          retry.hidden = pager.hidden = empty.hidden = true;
+        }
+        // Closing the panel stops polling but does not cancel or replay
+        // an issued control. Only the owning chat lifecycle cancels it.
+        syncVisibility();
+      }
+      function syncVisibility() {
+        const now = canRead();
+        if (visible === now) return;
+        visible = now;
+        if (now) void refresh();
+        else { stopRead(); setConfirmation(null); }
+      }
+      const unwatch = watchPanelVisibility(box, syncVisibility);
+      return {reset, destroy() { unwatch(); reset(); }};
     }
 
     const chat = {
@@ -5754,7 +5871,8 @@
         input.setAttribute('aria-describedby', chatID + '-composer-hint');
         input.rows = 1;
         input.addEventListener('input', () => {
-          this.resizeComposer(); this.syncChatControls();
+          this.resizeComposer();
+          this.syncSendAvailability();
         });
         const keyboard = lib.chatComposer.create();
         input.addEventListener('compositionstart', () => keyboard.start());
@@ -5779,9 +5897,10 @@
         sendBtn.onclick = () => (this.active || this.sending || this.backgroundCanStop() ? this.cancel() : this.send());
         const hint = el('div', 'hint', T('composer_hint'));
         hint.id = chatID + '-composer-hint';
-        if (opts.tasks) {
-          this.jobs?.reset();
-          this.jobs=taskPanel(opts.tasks,compose);
+        const extras = el('div', 'ihtml-chat-extras');
+        if (opts.tasks || opts.attachments) {
+          foot.classList.add('has-extras');
+          foot.append(extras);
         }
         if (opts.attachments) {
           const config = opts.attachments;
@@ -5814,12 +5933,14 @@
             if (choice.capture) picker.setAttribute('capture', choice.capture);
             picker.hidden = true;
             const button = el('button', '', choice.label);
+            let pickerGeneration = this.sendGeneration;
             button.type = 'button';
-            button.onclick = () => picker.click();
+            button.onclick = () => { pickerGeneration = this.sendGeneration; picker.click(); };
             picker.onchange = () => {
               const files = Array.from(picker.files || []);
               picker.value = '';
-              if (!files.length || this.sending || this.active || this.attachmentDraft?.bar !== bar) return;
+              if (!files.length || destroyed || authRefreshing || pickerGeneration !== this.sendGeneration ||
+                  this.sending || this.active || this.attachmentDraft?.bar !== bar) return;
               if (this.attachmentFiles.length + files.length > config.maxFiles) {
                 error.textContent = config.tooManyMessage;
                 return;
@@ -5831,7 +5952,7 @@
             bar.append(button, picker);
           }
           bar.append(list, error);
-          compose.append(bar);
+          extras.append(bar);
         }
         compose.append(input, hint);
         foot.append(compose, sendBtn);
@@ -5845,6 +5966,10 @@
         panelEl.append(head, toolbar, modebar, log, latestBtn, foot, live);
         if (!chatOnly) rootEl.appendChild(mask);
         rootEl.appendChild(panelEl);
+        if (opts.tasks) {
+          this.jobs?.destroy();
+          this.jobs = taskPanel(opts.tasks, extras);
+        }
         this.dom = { mask, panel: panelEl, log, latestBtn, foot, input, sendBtn, providerBadge, modelInput, dataList, freshBtn, newBtn, toolbar, modebar, modeButtons, modeHint, live, readonlyBadge };
         this.log = log;
         // Safari 恢复时 OPEN 可能是假活；探活只验证传输，不重发消息或确认。
@@ -5984,10 +6109,10 @@
       archiveAnswer(t) {
         if(!t?.answerFinal||!t.text?.trim())return;
         t.previousAnswers ||= [];
-        const id=t.answerVersion||t.latestRunID||'version-'+t.previousAnswers.length;
-        if(!t.previousAnswers.some(v=>v.id===id))t.previousAnswers.push({id,text:t.text,format:t.contentFormat,at:t.answerAt});
-        // 原文仍由宿主持久保存；单个视图限制回放窗口，避免自动续办无限增大 DOM。
-        if(t.previousAnswers.length>64){t.previousAnswers.shift();t.answerHistoryTruncated=true;}
+        t.answerFinal = false;
+        const id = t.answerVersion || t.latestRunID || 'version-' + (t.archiveSequence = (t.archiveSequence || 0) + 1);
+        if (t.previousAnswers.some(v => v.id === id)) return;
+        t.previousAnswers.push({ id, text: t.text, format: t.contentFormat, at: t.answerAt });
         // 阶段性答复属于过程记录；实时续办和历史恢复都放回同一过程区，不另占最新答复的位置。
         if(!t.answerHistory){
           const box=el('details','ihtml-answer-history ihtml-think'),summary=el('summary','think-head');
@@ -5995,14 +6120,31 @@
           const path=doc.createElementNS('http://www.w3.org/2000/svg','path');path.setAttribute('d','M3 11a9 9 0 1 1 2.6 7.4M3 5v6h6M12 7v5l3 2');icon.append(path);
           summary.append(icon,el('span','t-stage-title'));box.append(summary,el('div','t-answer-versions'));t.pBody.prepend(box);t.answerHistory=box;
         }
-        t.answerHistory.querySelector('.t-stage-title').textContent=T('answer_versions',{n:t.previousAnswers.length});
-        const body=t.answerHistory.lastElementChild;body.replaceChildren(el('p','t-stage-note',T('answer_versions_note')));if(t.answerHistoryTruncated)body.append(el('p','t-meta',T('answer_versions_window')));
-        for(const v of t.previousAnswers){const row=el('section','t-prior-answer');row.append(renderAssistant(v.text,v.format,row,false));body.append(row)}
-        t.answerFinal=false;
+        // Append just the new version to preserve focus, disclosures and
+        // horizontal scroll in answers the reader is already inspecting.
+        const body = t.answerHistory.lastElementChild;
+        if (!body.firstChild) body.append(el('p', 't-stage-note', T('answer_versions_note')));
+        if (t.previousAnswers.length > 64) {
+          t.previousAnswers.shift();
+          body.querySelector('.t-prior-answer')?.remove();
+          if (!t.answerHistoryTruncated) body.firstChild.after(el('p', 't-meta', T('answer_versions_window')));
+          t.answerHistoryTruncated = true;
+        }
+        t.answerHistory.querySelector('.t-stage-title').textContent = T('answer_versions', { n: t.previousAnswers.length });
+        const row = el('section', 't-prior-answer');
+        row.append(renderAssistant(t.text, t.contentFormat, row, t.textTruncated));
+        body.append(row);
       },
-      startFlowRun(t,runID) {
-        if(t.latestRunID!==runID){this.archiveAnswer(t);t.text='';t.textBytes=0;t.answer.replaceChildren();t.answer.style.display='none';t.answerFinal=false;t.answerStale=false;t.answerVersion=runID;t.answerAt='';t.latestRunID=runID;}
-        t.done=false;t.cancelled=false;t.waitingForTasks=false;
+      startFlowRun(t, runID) {
+        if (t.latestRunID !== runID) {
+          this.archiveAnswer(t);
+          clearAnswerStream(t);
+          t.answerVersion = t.latestRunID = runID;
+          t.answerAt = '';
+        }
+        t.done = false;
+        t.cancelled = false;
+        t.waitingForTasks = false;
       },
       createHistoryTurn(anchor,place=true,registerAnchor=true) {
         this.historyTurns ||= new Map();
@@ -6177,6 +6319,14 @@
         input.style.overflowY = scrollHeight > maxHeight + 1 ? 'auto' : 'hidden';
         if (this.follow) this.scroll();
       },
+      // Editing a draft must not rebuild the state of every tool card in
+      // the transcript. Those are synchronized on chat state transitions.
+      syncSendAvailability(busy = this.active || this.sending || this.backgroundCanStop()) {
+        const {input, sendBtn} = this.dom;
+        const disabled = destroyed || !this.enabled || authRefreshing || !!this.history?.mutating ||
+          (!busy && !input.value.trim() && !this.attachmentFiles?.length);
+        if (sendBtn.disabled !== disabled) sendBtn.disabled = disabled;
+      },
       syncChatControls() {
         if (!this.dom) return;
         // 列表仅负责导航：保留原输入节点、草稿和运行连接，只隐藏整个输入/发送/停止区域。
@@ -6193,7 +6343,7 @@
         this.dom.foot.setAttribute('aria-busy', String(busy));
         this.dom.sendBtn.textContent = busy ? T('stop') : T('send');
         this.dom.sendBtn.classList.toggle('stop', busy);
-        this.dom.sendBtn.disabled = unavailable || !!this.history?.mutating || (!busy && !this.dom.input.value.trim() && !this.attachmentFiles?.length);
+        this.syncSendAvailability(busy);
         for (const button of this.attachmentDraft?.bar.querySelectorAll('button') || []) button.disabled = unavailable || busy;
         this.dom.newBtn.disabled = authRefreshing || !!this.history?.mutating;
         this.dom.modelInput.disabled = busy;
@@ -6386,7 +6536,7 @@
             };
             handshakeTimer = setTimeout(() => {fail(new Error(T('chat_broken'))); try {ws.close();} catch {}}, 10000);
             ws.onopen = () => {
-              if (destroyed || generation !== this.wsGeneration || this.ws !== ws) {
+              if (settled || destroyed || generation !== this.wsGeneration || this.ws !== ws) {
                 try { ws.close(); } catch { /* 忽略 */ }
                 fail(new Error(T('chat_disconnected')));
                 return;
@@ -6425,7 +6575,7 @@
               this.scheduleReconnect();
             };
             ws.onmessage = (ev) => {
-              if (destroyed || generation !== this.wsGeneration || this.ws !== ws) return;
+              if (!openedAt || destroyed || generation !== this.wsGeneration || this.ws !== ws) return;
               let data = null;
               try { data = JSON.parse(ev.data); } catch { return; }
               if(data?.type==='connection_pong'){if(this.connectionProbe?.ws===ws&&data.probe_id===this.connectionProbe.id)this.clearConnectionProbe();return;}
@@ -6465,6 +6615,8 @@
         if (this.history?.mutating && !hostReset) return;
         this.history?.reset();
         this.notifications?.reset();
+        this.jobs?.reset();
+        this.clearAttachments();
         this.sendGeneration++;
         this.sending = false;
         if (this.contextAbort) this.contextAbort.abort();
@@ -6488,6 +6640,12 @@
           this.setAvailabilityNote(true, this.modelInfo.preview_only === true);
         }
         if (typeof opts.onNewChat === 'function') { try { opts.onNewChat(); } catch { /* display-only host hook */ } }
+      },
+      clearAttachments() {
+        if (!this.attachmentDraft) return;
+        this.attachmentFiles = [];
+        this.attachmentDraft.error.textContent = '';
+        this.attachmentDraft.render();
       },
       clearTurnTimers() {
         this.operationsAbort?.abort();this.operationsAbort=null;
@@ -6566,8 +6724,7 @@
         if (this.dom) {
           this.dom.input.value = '';
           this.jobs?.reset();
-          this.attachmentFiles = [];
-          if (this.attachmentDraft) { this.attachmentDraft.error.textContent = ''; this.attachmentDraft.render(); }
+          this.clearAttachments();
           this.dom.modelInput.value = '';
           this.dom.dataList.replaceChildren();
           this.model = '';
@@ -6776,8 +6933,8 @@
           this.dom.input.value = value;
         }
         const files = this.attachmentFiles?.slice() || [];
-        const typed = this.dom.input.value.trim();
-        const text = typed || (files.length ? opts.attachments.defaultPrompt : '');
+        const draft = this.dom.input.value;
+        const text = draft.trim() || (files.length ? opts.attachments.defaultPrompt : '');
         if (!text || text.length > 65536) return false;
         this.sending = true;
         const generation = ++this.sendGeneration;
@@ -6786,13 +6943,15 @@
         const contextAbort = new AbortController();
         this.contextAbort = contextAbort;
         this.syncChatControls();
+        const current = () => !destroyed && epoch === requestEpoch && user === resolvedUser &&
+          generation === this.sendGeneration && !contextAbort.signal.aborted && this.enabled && !authRefreshing;
         let pendingTurn = null;
         try {
           if (!this.modelInfo) await this.loadModels();
-          if (destroyed || epoch !== requestEpoch || user !== resolvedUser || generation !== this.sendGeneration || !this.enabled || authRefreshing) return false;
+          if (!current()) return false;
           const clientContext = await this.resolveContext(contextAbort.signal);
           if(operationIDs?.length)clientContext.operation_ids=[...operationIDs];
-          if (destroyed || epoch !== requestEpoch || user !== resolvedUser || generation !== this.sendGeneration || contextAbort.signal.aborted || !this.enabled || authRefreshing) return false;
+          if (!current()) return false;
           let attachments;
           if (files.length) {
             this.attachmentDraft.error.textContent = '';
@@ -6803,7 +6962,7 @@
               if (!contextAbort.signal.aborted) this.attachmentDraft.error.textContent = error?.message || opts.attachments.failureMessage;
               return false;
             }
-            if (destroyed || epoch !== requestEpoch || user !== resolvedUser || generation !== this.sendGeneration || contextAbort.signal.aborted || !this.enabled || authRefreshing) return false;
+            if (!current()) return false;
           }
           // The input is the source of truth. `change` is not guaranteed to fire
           // before Enter submits (and programmatic fills only emit `input`), so a
@@ -6811,44 +6970,67 @@
           if (this.modelInfo?.model_select) this.saveModel(this.dom.modelInput.value.trim());
           if (this.modelInfo?.model_select && !this.model) {
             ui.toast(T('model_needed'), 'warn');
-            return;
+            return false;
           }
-          if (this.dom.input.value.trim() === text) this.dom.input.value = '';
-          this.resizeComposer();
+          // A connection is shared with background updates. Cancelling this
+          // pending send only releases its waiter, not another turn's socket.
+          // ensureWS already bounds authentication and the handshake.
+          const ws = await boundedChatHook(() => this.ensureWS(), contextAbort.signal, 0);
+          if (!current() || this.active || this.confirmationBusy || this.history?.mutating ||
+              ws !== this.ws || ws.readyState !== WebSocket.OPEN) return false;
+          const request = chatAgentCore.requestSnapshot(this.agentModes, this.agentMode, this.model, !!this.modelInfo?.model_select);
+          // Serialize before projecting a user message. A host attachment or
+          // context extension that cannot be encoded has not been submitted.
+          const payload = JSON.stringify({
+            type: 'user_message',
+            request_id: Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join(''),
+            messages: [{ role: 'user', content: text }],
+            attachments,
+            model: request.model,
+            agent_mode: request.agentMode,
+            tools_enabled: true,
+            client_context: clientContext,
+          });
           const um = el('article', 'ihtml-msg user');
           const displayedText = files.length ? text + '\n\n' + files.map(file => file.name).join('、') : text;
           um._displayMessage = { role: 'user', content: displayedText, contentFormat: 'text' };
           um.appendChild(el('div', 'author', T('author_user')));
           um.appendChild(el('div', 'content', displayedText));
-          this.starters?.remove();
           this.log.appendChild(um);
           this.setFollowing(true);
-          const request = chatAgentCore.requestSnapshot(this.agentModes, this.agentMode, this.model, !!this.modelInfo?.model_select);
+          // A host transport can call onmessage synchronously inside send.
+          // Install the turn first. Roll back only if nothing reached it.
+          const previous = this.turn;
           this.setActive(true);
           pendingTurn = this.beginTurn(request.agentMode);
           pendingTurn.requestModel = request.model;
-          this.sending = false;
-          this.syncChatControls();
-          const ws = await this.ensureWS();
-          if (destroyed || epoch !== requestEpoch || user !== resolvedUser || generation !== this.sendGeneration || !this.active || this.turn !== pendingTurn || pendingTurn.done || pendingTurn.cancelled) return false;
-          ws.send(JSON.stringify({
-            type: 'user_message',
-            request_id: Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join(''),
-            messages: [{ role: 'user', content: text }],
-            attachments,
-            model: pendingTurn.requestModel,
-            agent_mode: pendingTurn.agentMode,
-            tools_enabled: true,
-            client_context: clientContext,
-          }));
-          if (files.length) {
-            this.attachmentFiles = [];
-            this.attachmentDraft.render();
+          try {
+            ws.send(payload);
+          } catch (error) {
+            if (current() && this.turn === pendingTurn && !pendingTurn.done && !pendingTurn.runSeq.size &&
+                !pendingTurn.text && !pendingTurn.toolCount && !pendingTurn.thinkingSegments.size) {
+              clearInterval(pendingTurn.clock);
+              pendingTurn.card.remove();
+              um.remove();
+              pendingTurn = null;
+              this.turn = previous;
+              this.setActive(false, false);
+            }
+            throw error;
+          }
+          this.starters?.remove();
+          // Never erase a newer draft supplied during async preparation.
+          if (current()) {
+            if (this.dom.input.value === draft) {
+              this.dom.input.value = '';
+              this.resizeComposer();
+            }
+            if (files.length) this.clearAttachments();
           }
           return true;
         } catch (e) {
           if (generation === this.sendGeneration && !(e && e.stale) && !(pendingTurn && pendingTurn.cancelled)) {
-            if (this.active && this.turn === pendingTurn && !pendingTurn.done) this.turnError(T('chat_broken'), pendingTurn);
+            if (pendingTurn && this.active && this.turn === pendingTurn && !pendingTurn.done) this.turnError(T('chat_broken'), pendingTurn);
             else ui.toast(T('chat_broken'), 'error');
           }
           return false;
@@ -6862,6 +7044,17 @@
         }
       },
       cancel() {
+        if (this.sending) {
+          // No request has been dispatched. Abort context / file preparation
+          // without sending a session-wide cancellation for unrelated work.
+          this.sendGeneration++;
+          this.sending = false;
+          this.contextAbort?.abort();
+          this.contextAbort = null;
+          if (!this.modelInfo?.background_execution && !this.active && this.wsPromise) this.disconnect();
+          this.syncChatControls();
+          return;
+        }
         if (this.modelInfo?.background_execution) {void this.stopBackground();return;}
         this.sendGeneration++;
         this.sending = false;
@@ -6879,7 +7072,9 @@
       },
 
       backgroundCanStop() {
-        return this.taskScopeCanStop || !!this.turn?.waitingForTasks || Array.from(this.turnsByFlow?.values()||[]).some(t=>t.waitingForTasks);
+        if (this.taskScopeCanStop || this.turn?.waitingForTasks) return true;
+        for (const turn of this.turnsByFlow?.values() || []) if (turn.waitingForTasks) return true;
+        return false;
       },
       timestampOrder(value) {
         // 服务端事实时间可精确到纳秒；统一转为等长 UTC 键，比较时不丢弃毫秒以下顺序。
@@ -7206,10 +7401,15 @@
         if (!segment || !segment.pre) return;
         if (segment.frame) cancelAnimationFrame(segment.frame);
         segment.frame = 0;
-        const follow = segment.follow || segment.pre.scrollHeight <= segment.pre.clientHeight + 24;
-        segment.pre.textContent = segment.text;
-        if (follow) segment.pre.scrollTop = segment.pre.scrollHeight;
-        this.scroll();
+        const { pre, text } = segment;
+        const node = pre.firstChild;
+        if (node?.length === text.length) return;
+        const visible = segment.wrap.open && !!pre.getClientRects().length;
+        const follow = visible && (segment.follow || pre.scrollHeight <= pre.clientHeight + 24);
+        if (node) node.appendData(text.slice(node.length));
+        else pre.append(doc.createTextNode(text));
+        if (follow) pre.scrollTop = pre.scrollHeight;
+        if (visible) this.scroll();
       },
       finalizeThinking(t, segmentID) {
         if (!t || !t.thinkingSegments) return;
@@ -7231,7 +7431,6 @@
       appendThinking(delta, ev, t = this.turn) {
         if (!t) return;
         ev = ev && typeof ev === 'object' ? ev : {};
-        if (delta) this.clearTransientStatus(t, true); // 已有真实分析内容后移除重复的临时“正在处理”。
         const rawID = String(ev.thinking_id || '');
         const runID = String(ev.run_id || 'legacy');
         let id = rawID ? runID + ':' + rawID : t.activeThinkingID;
@@ -7240,6 +7439,8 @@
           else id = runID + ':' + rawID;
         }
         let segment = t.thinkingSegments.get(id);
+        const continuing = segment && segment.state === 'running' && t.lastKind === 'thinking' && t.activeThinkingID === id;
+        if (delta && !continuing) this.clearTransientStatus(t, true);
         if (!segment && (delta || !ev.thinking_done)) {
           if (t.activeThinkingID && t.activeThinkingID !== id) this.finalizeThinking(t, t.activeThinkingID);
           const wrap = el('details', 'ihtml-think');
@@ -7267,43 +7468,49 @@
           t.thinkingSegments.set(id, segment);
           t.activeThinkingID = id;
         }
-        if (segment && delta) {
-          const max = 65536;
-          if (!segment.truncated) {
-            const next = segment.text + String(delta);
-            if (next.length > max) {
-              segment.text = next.slice(0, max) + '\n\n' + T('content_truncated');
-              segment.truncated = true;
-            } else segment.text = next;
+        if (segment && delta && !segment.truncated) {
+          const remaining = 65536 - segment.text.length;
+          const chunk = String(delta);
+          if (chunk.length > remaining) {
+            segment.text += chunk.slice(0, remaining);
+            if (/[\uD800-\uDBFF]$/.test(segment.text)) segment.text = segment.text.slice(0, -1);
+            segment.text += '\n\n' + T('content_truncated');
+            segment.truncated = true;
+          } else {
+            segment.text += chunk;
           }
-          if (!segment.frame) {
-            segment.frame = requestAnimationFrame(() => {
-              segment.frame = 0;
-              this.flushThinkingSegment(segment);
-            });
+          if (!segment.frame && !ev.thinking_done) {
+            segment.frame = requestAnimationFrame(() => this.flushThinkingSegment(segment));
           }
           t.lastKind = 'thinking';
         }
         if (ev.thinking_done && segment) this.finalizeThinking(t, id);
-        this.updateProcess(t);
-        this.scroll();
+        if (!continuing || ev.thinking_done) {
+          this.updateProcess(t);
+          this.scroll();
+        }
       },
       appendDelta(delta, contentFormat, t = this.turn) {
         if (!t) return;
         t.contentFormat = chatContentCore.mergeFormat(t.contentFormat, contentFormat, false);
         if (!delta || t.textTruncated) return;
-        this.clearTransientStatus(t, true);
-        // 正文和 reasoning 可能交错到达。正文开始只收起视觉详情，真正的
-        // “分析完成”必须等待 thinking_done、工具边界或本轮终态。
-        this.collapseThinking(t);
-        const limited = chatContentCore.clipUTF8(delta, Math.max(0, MAX_ASSISTANT_BYTES - t.textBytes));
+        const limited = chatContentCore.clipUTF8(delta, MAX_ASSISTANT_BYTES - t.textBytes);
         t.text += limited.text;
         t.textBytes += limited.bytes;
-        if (limited.truncated) t.textTruncated = true;
-        t.answer.style.display = t.answerStale?'none':'';
-        t.answer.hidden = !!t.answerStale;
-        t.card.querySelector(':scope > .author').hidden = false;
-        t.answer.classList.add('streaming');
+        t.textTruncated = limited.truncated;
+        // Only a transition changes the process UI. Retain every token and
+        // every host event synchronously, but paint the answer at a bounded rate.
+        if (t.lastKind !== 'answer') {
+          this.clearTransientStatus(t, true);
+          this.collapseThinking(t);
+          t.answer.style.display = t.answerStale ? 'none' : '';
+          t.answer.hidden = !!t.answerStale;
+          t.card.querySelector(':scope > .author').hidden = false;
+          t.answer.classList.add('streaming');
+          t.lastKind = 'answer';
+          this.updateProcess(t);
+          this.scroll();
+        }
         if (!t.renderFrame) {
           const clock = typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now();
           const delay = chatAgentCore.streamRenderDelay(t.lastRenderAt, clock, 80);
@@ -7311,31 +7518,15 @@
             t.renderFrame = 0;
             if (t.done) return;
             t.lastRenderAt = typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now();
-            // Render at a bounded cadence and restore user-owned disclosure,
-            // scroll and focus state after rebuilding the sanitized fragment.
-            replaceAssistantPreservingView(t.answer, renderAssistant(t.text, t.contentFormat, t.answer, t.textTruncated));
-            this.scroll(); // 追加内容落入 DOM 后再跟随，不能只滚到上一批 token 的末尾。
+            renderAnswerStream(t);
+            this.scroll();
           }, delay);
         }
-        t.lastKind = 'answer';
-        this.updateProcess(t);
-        this.scroll();
       },
       resetAssistant(ev, t = this.turn) {
         if (!t || t.done) return;
-        this.archiveAnswer(t);t.answerStale=false;
-        cancelAssistantRender(t);
-        t.text = '';
-        t.textBytes = 0;
-        t.textTruncated = false;
-        t.contentFormat = chatContentCore.mergeFormat('auto', ev && ev.content_format, true);
-        t.answer.replaceChildren();
-        t.answer.hidden = false;
-        t.answer.classList.remove('streaming');
-        t.answer.removeAttribute('data-content-format');
-        t.answer.style.display = 'none';
-        // 正文分段重置不能改动过程披露状态；默认保持折叠，用户手动展开也不被流式重置覆盖。
-        if (t.lastKind === 'answer') t.lastKind = '';
+        this.archiveAnswer(t);
+        clearAnswerStream(t, ev?.content_format);
         this.updateProcess(t);
         this.scroll();
       },
@@ -7870,7 +8061,12 @@
             g = {card, head, title, operation, reason, facts, counts, submission, list, summary, items, confirm, review, records: [], error: '', manualOpen: null};
             // 仅明确用户操作覆盖默认值；分页和状态刷新不得把手动展开的历史重新收起。
             head.addEventListener('click', () => {g.manualOpen = !card.open;if(g.manualOpen)this.setFollowing(false);});
-            confirm.onclick = () => this.confirmToolGroup(g);
+            confirm.onclick = () => {
+              // WebKit can keep focus on the scrolling log after a pointer
+              // click. Bind the existing focus handoff to this activation.
+              confirm.focus({preventScroll:true});
+              void this.confirmToolGroup(g);
+            };
             review.onclick=()=>void this.reviewToolConfirmations(g.records);
             t.toolGroups.set(key, g);
           }
@@ -8438,7 +8634,9 @@
         const continuing=ev.continuation_pending===true;
         if(continuing&&t){
           cancelAssistantRender(t);this.clearTransientStatus(t);this.finalizeThinking(t);
-          this.archiveAnswer(t);t.confirmingTool=false;t.done=false;t.acceptNextRun=true;t.text='';t.textBytes=0;t.answer.replaceChildren();t.answer.style.display='none';
+          this.archiveAnswer(t);
+          clearAnswerStream(t);
+          t.confirmingTool=false;t.done=false;t.acceptNextRun=true;
           t.card.querySelector(':scope > .author').hidden=true;
           this.appendStatus(T('agent_continuing'),false,t);this.updateProcess(t);if(this.turn===t)this.setActive(true);return;
         }
@@ -8473,7 +8671,10 @@
         t.answer.classList.remove('streaming');
         t.done = true;t.waitingForTasks=!ev.background_replay&&ev.finish_reason==='task_waiting';t.answerStale=false;t.answerFinal=true;t.answerVersion=ev.run_id||t.answerVersion;this.completedHistoryRuns ||=new Set();if(ev.run_id)this.completedHistoryRuns.add(ev.run_id);
         this.updateProcess(t);
-        const answerSummary = clip(String(t.answer.innerText || t.answer.textContent || '').replace(/\s+/g, ' ').trim(), 140);
+        // Plain text is already available. Reading innerText here would force
+        // layout of the whole freshly inserted response before the next paint.
+        const announcement = t.contentFormat === 'text' ? t.text : (t.answer.innerText || t.answer.textContent || '');
+        const answerSummary = clip(announcement.replace(/\s+/g, ' ').trim(), 140);
         this.announce(answerSummary ? T('answer_complete_summary', { summary: answerSummary }) : T('answer_complete'));
         this.releaseTurnRuns(t);
         if (this.turn === t) this.setActive(false,false);
@@ -8897,6 +9098,7 @@
           if (destroyed || authRefreshing || !chat.dom) return false;
           chat.dom.input.value = chatContentCore.clipUTF8(text, 64 * 1024).text;
           chat.resizeComposer();
+          chat.syncSendAvailability();
           return true;
         },
         open: () => chat.open(),
@@ -8930,7 +9132,8 @@
       destroy() {
         if (destroyed) return;
         destroyed = true;
-        chat.jobs?.reset();
+        chat.jobs?.destroy();
+        chat.clearAttachments();
         chat.sendGeneration++;
         if (chat.contextAbort) chat.contextAbort.abort();
         chat.contextAbort = null;
@@ -9028,21 +9231,20 @@
     const refresh = () => { if (destroyed) return; if (pending) { refreshPending = true; return; } schedule(0); };
     const run = async () => {
       if (destroyed || pending) return;
-      if (doc.visibilityState === 'hidden') { schedule(interval); return; }
+      if (doc.visibilityState === 'hidden') return;
       pending = true; refreshPending = false;
       const abort = new AbortController(); controller = abort;
-      const deadline = setTimeout(() => abort.abort(), 30000);
       try {
-        const status = await options.load({ signal: abort.signal });
+        const status = await boundedChatHook(() => options.load({ signal: abort.signal }), abort.signal, 30000);
         if (!destroyed && !abort.signal.aborted) options.onUpdate(status);
       } catch (error) {
         if (!destroyed && !abort.signal.aborted && typeof options.onError === 'function') { try { options.onError(error); } catch {} }
       } finally {
-        clearTimeout(deadline); abort.abort(); controller = null; pending = false;
-        schedule(refreshPending ? 0 : interval);
+        abort.abort(); controller = null; pending = false;
+        if (doc.visibilityState !== 'hidden') schedule(refreshPending ? 0 : interval);
       }
     };
-    const visibility = () => { if (doc.visibilityState === 'hidden') controller?.abort(); else refresh(); };
+    const visibility = () => { if (doc.visibilityState === 'hidden') { clearTimeout(timer); controller?.abort(); } else refresh(); };
     doc.addEventListener('visibilitychange', visibility);
     window.addEventListener('focus', refresh);
     refresh();
@@ -9050,144 +9252,152 @@
   }
   function chatAttachments() {
     const fileMIMEs = {
-        pdf: 'application/pdf',
-        docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-        xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-        txt: 'text/plain', md: 'text/plain', csv: 'text/plain', tsv: 'text/plain',
-        json: 'text/plain', log: 'text/plain',
+      pdf: 'application/pdf',
+      docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      txt: 'text/plain', md: 'text/plain', csv: 'text/plain', tsv: 'text/plain',
+      json: 'text/plain', log: 'text/plain',
     };
     const imageExt = /\.(jpe?g|png|webp|gif|bmp|heic|heif)$/i;
     const videoExt = /\.(mp4|mov|m4v|webm)$/i;
     const totalBytes = 4 * 1024 * 1024;
-    function mediaReady(target, event, signal) {
-        return new Promise((resolve, reject) => {
-            const timer = window.setTimeout(() => failed(), 8000);
-            const cleanup = () => {
-                clearTimeout(timer);
-                target.removeEventListener(event, ready);
-                target.removeEventListener('error', failed);
-                signal.removeEventListener('abort', aborted);
-            };
-            const ready = () => { cleanup(); resolve(); };
-            const failed = () => { cleanup(); reject(new Error('浏览器无法读取这个媒体文件。')); };
-            const aborted = () => { cleanup(); reject(signal.reason); };
-            target.addEventListener(event, ready, { once: true });
-            target.addEventListener('error', failed, { once: true });
-            signal.addEventListener('abort', aborted, { once: true });
-            if (signal.aborted)
-                aborted();
-        });
+    const maxFiles = 4;
+    const tooManyMessage = '每轮最多发送 4 个附件。';
+
+    // Attach listeners before starting a read or seek. Synchronous browser
+    // errors, timeouts, cancellation and normal completion all release them.
+    function readMedia(target, event, signal, start) {
+      signal.throwIfAborted();
+      return new Promise((resolve, reject) => {
+        const finish = (callback, value) => {
+          clearTimeout(timer);
+          target.removeEventListener(event, ready);
+          target.removeEventListener('error', failed);
+          signal.removeEventListener('abort', aborted);
+          if (callback === reject && target instanceof FileReader) target.abort();
+          callback(value);
+        };
+        const ready = () => finish(resolve);
+        const failed = () => finish(reject, new Error('浏览器无法读取这个文件，请重新选择。'));
+        const aborted = () => finish(reject, signal.reason);
+        const timer = setTimeout(failed, 8000);
+        target.addEventListener(event, ready);
+        target.addEventListener('error', failed);
+        signal.addEventListener('abort', aborted, {once:true});
+        try { start(); } catch { failed(); }
+      });
     }
-    function imageData(source, width, height, longestSide) {
-        if (!(width && height))
-            throw new Error('媒体文件没有可读取的画面。');
-        const scale = Math.min(1, longestSide / Math.max(width, height));
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(width * scale));
-        canvas.height = Math.max(1, Math.round(height * scale));
+
+    async function jpeg(source, width, height, longestSide, signal) {
+      signal.throwIfAborted();
+      if (!(width && height)) throw new Error('媒体文件没有可读取的画面。');
+      const scale = Math.min(1, longestSide / Math.max(width, height));
+      const canvas = doc.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(width * scale));
+      canvas.height = Math.max(1, Math.round(height * scale));
+      try {
         const context = canvas.getContext('2d');
-        if (!context)
-            throw new Error('浏览器无法处理图片。');
+        if (!context) throw new Error('浏览器无法处理图片。');
         context.fillStyle = '#fff';
         context.fillRect(0, 0, canvas.width, canvas.height);
         context.drawImage(source, 0, 0, canvas.width, canvas.height);
-        return canvas.toDataURL('image/jpeg', 0.82).split(',')[1];
+        const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.82));
+        signal.throwIfAborted();
+        if (!blob?.size || blob.type !== 'image/jpeg') throw new Error('浏览器无法处理图片。');
+        return blob;
+      } finally {
+        // Do not hold full-sized pixel buffers between frames on mobile.
+        canvas.width = canvas.height = 0;
+      }
     }
-    function readBase64(blob) {
-        return new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(String(reader.result).split(',')[1]);
-            reader.onerror = () => reject(new Error('读取附件失败，请重新选择。'));
-            reader.readAsDataURL(blob);
-        });
+
+    async function picture(file, signal, add) {
+      if (file.size > 20 * 1024 * 1024) throw new Error('图片不能超过 20 MB。');
+      const image = new Image();
+      const url = URL.createObjectURL(file);
+      try {
+        await readMedia(image, 'load', signal, () => { image.src = url; });
+        const blob = await jpeg(image, image.naturalWidth, image.naturalHeight, 1600, signal);
+        await add(file.name, blob.type, blob);
+      } finally {
+        image.removeAttribute('src');
+        URL.revokeObjectURL(url);
+      }
     }
-    async function picture(file, signal) {
-        if (file.size > 20 * 1024 * 1024)
-            throw new Error('图片不能超过 20 MB。');
-        const url = URL.createObjectURL(file);
-        try {
-            const image = new Image();
-            const ready = mediaReady(image, 'load', signal);
-            image.src = url;
-            await ready;
-            return { name: file.name, mime: 'image/jpeg', data: imageData(image, image.naturalWidth, image.naturalHeight, 1600) };
+
+    async function videoFrames(file, signal, add) {
+      if (file.size > 80 * 1024 * 1024) throw new Error('视频不能超过 80 MB。');
+      const video = doc.createElement('video');
+      video.preload = 'auto';
+      video.muted = true;
+      video.playsInline = true;
+      const url = URL.createObjectURL(file);
+      try {
+        // WebKit may report a successful first seek before it has a drawable
+        // frame when seeking from loadedmetadata. Wait for decoded data.
+        await readMedia(video, 'loadeddata', signal, () => { video.src = url; });
+        const duration = video.duration;
+        if (!Number.isFinite(duration) || duration <= 0) throw new Error('无法读取视频时长。');
+        const times = [0.15, 0.5, 0.85].map(fraction => duration * fraction);
+        const note = new Blob([`视频 ${file.name}，时长 ${duration.toFixed(1)} 秒。以下三张图按时间排列，采样时刻为 ${times.map(time => time.toFixed(1)).join('、')} 秒。未上传音轨。`]);
+        await add(file.name, 'text/plain', note);
+        for (const time of times) {
+          await readMedia(video, 'seeked', signal, () => { video.currentTime = time; });
+          const blob = await jpeg(video, video.videoWidth, video.videoHeight, 1000, signal);
+          await add(file.name, blob.type, blob);
         }
-        finally {
-            URL.revokeObjectURL(url);
-        }
+      } finally {
+        video.removeAttribute('src');
+        video.load();
+        URL.revokeObjectURL(url);
+      }
     }
-    async function videoFrames(file, signal) {
-        if (file.size > 80 * 1024 * 1024)
-            throw new Error('视频不能超过 80 MB。');
-        const url = URL.createObjectURL(file);
-        const video = document.createElement('video');
-        video.preload = 'auto';
-        video.muted = true;
-        video.playsInline = true;
-        try {
-            const ready = mediaReady(video, 'loadedmetadata', signal);
-            video.src = url;
-            await ready;
-            const duration = video.duration;
-            if (!Number.isFinite(duration) || duration <= 0)
-                throw new Error('无法读取视频时长。');
-            const frames = [];
-            const times = [0.15, 0.5, 0.85].map(fraction => duration * fraction);
-            for (const time of times) {
-                const seek = mediaReady(video, 'seeked', signal);
-                video.currentTime = time;
-                await seek;
-                frames.push({ name: file.name, mime: 'image/jpeg', data: imageData(video, video.videoWidth, video.videoHeight, 1000) });
-            }
-            const note = new Blob([`视频 ${file.name}，时长 ${duration.toFixed(1)} 秒。以下三张图按时间排列，采样时刻为 ${times.map(time => time.toFixed(1)).join('、')} 秒。未上传音轨。`]);
-            return [{ name: file.name, mime: 'text/plain', data: await readBase64(note) }, ...frames];
-        }
-        finally {
-            video.removeAttribute('src');
-            video.load();
-            URL.revokeObjectURL(url);
-        }
-    }
+
     return {
-        choices: [
-            { label: '拍照', accept: 'image/*', capture: 'environment' },
-            { label: '相册 · 图片/视频', accept: 'image/*,video/*', multiple: true },
-            { label: '文件', accept: Object.keys(fileMIMEs).map(ext => '.' + ext).join(','), multiple: true },
-        ],
-        maxFiles: 4,
-        videoHint: '仅发送三帧画面，无音频',
-        removeLabel: '移除附件',
-        tooManyMessage: '每轮最多发送 4 个附件。',
-        failureMessage: '附件处理失败，请重新选择。',
-        defaultPrompt: '请查看并概述这些附件。',
-        async prepare(files, signal) {
-            const result = [];
-            for (const file of files) {
-                signal.throwIfAborted();
-                if (!file.size)
-                    throw new Error('附件为空，请重新选择。');
-                if (file.type.startsWith('image/') || imageExt.test(file.name)) {
-                    result.push(await picture(file, signal));
-                }
-                else if (file.type.startsWith('video/') || videoExt.test(file.name)) {
-                    result.push(...await videoFrames(file, signal));
-                }
-                else {
-                    const mime = fileMIMEs[file.name.split('.').at(-1)?.toLowerCase() || ''];
-                    if (!mime)
-                        throw new Error('请选择 PDF、Office 文档或文本文件。');
-                    if (file.size > (mime === 'text/plain' ? 64 * 1024 : totalBytes))
-                        throw new Error('文件超过大小上限，请缩小后再发送。');
-                    result.push({ name: file.name, mime, data: await readBase64(file) });
-                }
-                const size = result.reduce((sum, part) => sum + (part.data.length * 3 / 4) - (part.data.match(/=+$/)?.[0].length || 0), 0);
-                if (size > totalBytes)
-                    throw new Error('处理后的附件超过 4 MB，请分批发送。');
-            }
-            signal.throwIfAborted();
-            return result;
-        },
+      choices: [
+        { label: '拍照', accept: 'image/*', capture: 'environment' },
+        { label: '相册 · 图片/视频', accept: 'image/*,video/*', multiple: true },
+        { label: '文件', accept: Object.keys(fileMIMEs).map(ext => '.' + ext).join(','), multiple: true },
+      ],
+      maxFiles, tooManyMessage,
+      videoHint: '仅发送三帧画面，无音频',
+      removeLabel: '移除附件',
+      failureMessage: '附件处理失败，请重新选择。',
+      defaultPrompt: '请查看并概述这些附件。',
+      async prepare(files, signal) {
+        signal.throwIfAborted();
+        if (files.length > maxFiles) throw new Error(tooManyMessage);
+        const result = [];
+        let remaining = totalBytes;
+        // Account for exactly the binary parts the server receives. Reject
+        // before allocating a Base64 copy of a part that cannot fit.
+        async function add(name, mime, blob) {
+          if (blob.size > remaining) throw new Error('处理后的附件超过 4 MB，请分批发送。');
+          remaining -= blob.size;
+          const reader = new FileReader();
+          await readMedia(reader, 'load', signal, () => reader.readAsDataURL(blob));
+          const data = reader.result.slice(reader.result.lastIndexOf(',') + 1);
+          result.push({name, mime, data});
+        }
+        for (const file of files) {
+          signal.throwIfAborted();
+          if (!file.size) throw new Error('附件为空，请重新选择。');
+          if (file.type.startsWith('image/') || imageExt.test(file.name)) {
+            await picture(file, signal, add);
+          } else if (file.type.startsWith('video/') || videoExt.test(file.name)) {
+            await videoFrames(file, signal, add);
+          } else {
+            const ext = file.name.split('.').at(-1).toLowerCase();
+            if (!Object.hasOwn(fileMIMEs, ext)) throw new Error('请选择 PDF、Office 文档或文本文件。');
+            const mime = fileMIMEs[ext];
+            if (mime === 'text/plain' && file.size > 64 * 1024) throw new Error('文件超过大小上限，请缩小后再发送。');
+            await add(file.name, mime, file);
+          }
+        }
+        signal.throwIfAborted();
+        return result;
+      },
     };
   }
   const compatibilityReservedKeys = new Set(['version', 'mounted', 'instances', 'mount', 'mountChat', 'chatAttachments', 'observeNotifications', '__primary']);

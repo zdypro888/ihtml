@@ -1,11 +1,11 @@
 'use strict';
 
-// Setup: npm ci && npx playwright install chromium.
+// Setup: npm ci && npx playwright install chromium webkit.
 // No live backend/provider is required; network and WebSocket traffic is fake.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { chromium } = require('playwright');
+const testBrowser = require('./test-browser');
 
 test('notification observer works before chat mount and coalesces overlapping refreshes', async t => {
   const page = await fixture(t);
@@ -47,7 +47,6 @@ test('notification failures keep prior state and permit a later refresh', async 
   await page.waitForFunction(()=>observerUpdates.length===1);
   assert.deepEqual(await page.evaluate(()=>{notificationObserver.destroy();return observerUpdates}),[7]);
 });
-let browser;
 for(const reset of ['destroy','refreshAuth'])test('late browser notification consent cannot subscribe after '+reset,async t=>{
  const page=await fixture(t);
  await page.evaluate(async()=>{
@@ -100,16 +99,15 @@ test('a notification page loaded after the host hides never acknowledges its uns
  assert.equal(await page.evaluate(()=>noticeUnread),1);
 });
 
-test.before(async () => { browser = await chromium.launch({ headless: true }); });
-test.after(async () => { if (browser) await browser.close(); });
 
 async function fixture(t, viewport = { width: 1100, height: 800 }, device = {}) {
+  const browser = await testBrowser();
   const page = await browser.newPage({ viewport, locale: 'en-US', ...device });
   t.after(() => page.close());
   const failures = [];
   page.on('pageerror', (error) => failures.push(error.message));
   t.after(() => assert.deepEqual(failures, [], 'no uncaught browser errors'));
-  await page.route('**/*', (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>Host</title><div id="a" style="height:640px"></div><div id="b" style="height:640px"></div><button id="outside">Outside</button>' }));
+  await page.route(/^https?:/, (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>Host</title><div id="a" style="height:640px"></div><div id="b" style="height:640px"></div><button id="outside">Outside</button>' }));
   await page.goto('https://host.test/host?token=URL_SECRET');
   await page.evaluate(() => {
     window.calls = []; window.sockets = []; window.events = [];
@@ -145,6 +143,15 @@ async function fixture(t, viewport = { width: 1100, height: 800 }, device = {}) 
   await page.addScriptTag({ path: path.join(__dirname, 'ihtml-lib.js') });
   await page.addScriptTag({ path: path.join(__dirname, 'ihtml.js') });
   return page;
+}
+
+// Side-by-side comparisons mount two tall apps one after the other.
+// Bring the actual summary into the visible host viewport before a real
+// pointer click. Verify that it opened as well as checking the content.
+async function openDisclosure(summary) {
+  await summary.evaluate(el => el.scrollIntoView({block:'center', behavior:'instant'}));
+  await summary.click();
+  assert.equal(await summary.evaluate(el => el.parentElement.open), true);
 }
 
 test('deep-only capabilities hide Fast, replace stale saved Fast and send only Deep', async (t) => {
@@ -2168,7 +2175,13 @@ for(const mode of ['light','dark'])for(const width of [390,1100])test(`live and 
  });
  const live=await read('#a'),history=await read('#b');assert.deepEqual(history,live);assert.equal(live.processOpen,false);assert.deepEqual(live.processNames,['Tool call','Tool call','Tool call']);assert.deepEqual(live.actionNames,['Apply original scope']);assert.equal(live.historyLabels,0);assert.equal(live.overflow,false);
  assert.equal(await page.locator('#a .ihtml-trace-actions button:visible').count(),2);assert.equal(await page.locator('#b .ihtml-trace-actions button.ok:visible').count(),0);
- for(const selector of ['#a','#b']) {await page.locator(selector+' .ihtml-process > summary').click();assert.equal(await page.locator(selector+' .pbody > .ihtml-tool').first().isVisible(),true);await page.locator(selector+' .pbody > .ihtml-tool > summary').first().click();assert.match(await page.locator(selector+' .pbody > .ihtml-tool').first().innerText(),/checked/)}
+ for (const selector of ['#a','#b']) {
+   await openDisclosure(page.locator(selector+' .ihtml-process > summary'));
+   const row = page.locator(selector+' .pbody > .ihtml-tool').first();
+   assert.equal(await row.isVisible(), true);
+   await openDisclosure(row.locator(':scope > summary'));
+   assert.match(await row.innerText(), /checked/);
+ }
  await page.locator('#b').screenshot({path:`/tmp/ihtml-process-history-${mode}-${width}.png`});
 });
 
@@ -2600,7 +2613,11 @@ for(const mode of ['light','dark'])for(const width of [390,1100])test(`suspended
  for(const selector of ['#a','#b']){
   assert.equal(await page.locator(selector+' .ihtml-tool').count(),0,'background updates do not create operation cards');
   assert.match(await page.locator(selector+' .p-title').innerText(),/后台进度.*2/);assert.equal(await page.locator(selector+' .p-progress').isVisible(),false,'multiple tasks have no invented aggregate percentage');
-  await page.locator(selector+' .ihtml-process > summary').click();await page.locator(selector+' .ihtml-task-progress > summary').first().click();await page.locator(selector+' .ihtml-task-progress > summary').nth(1).click();
+  await openDisclosure(page.locator(selector+' .ihtml-process > summary'));
+  for (const summary of await page.locator(selector+' .ihtml-task-progress > summary').all()) {
+    await openDisclosure(summary);
+  }
+  assert.deepEqual((await snapshot(selector)).map(task => task.open), [true,true]);
   assert.match(await page.locator(selector+' .ihtml-task-progress').first().innerText(),/6\/10\s*项/);
   assert.equal(await page.locator(selector+' .ihtml-process').evaluate(e=>e.scrollWidth>e.clientWidth),false);
  }
@@ -2756,4 +2773,457 @@ test('foreground reports use the owned device subscription and release it when t
  await page.evaluate(()=>{viewing=false;a.chat.notifications.refreshForeground();});
  await page.waitForFunction(()=>foregroundReports.some(report=>report.active===false));
  assert.deepEqual(await page.evaluate(()=>foregroundReports.find(report=>report.active===false)),{...initial.report,active:false});
+});
+
+test('stream bursts update process state once per transition while retaining all host events and text', async (t) => {
+  const page = await fixture(t);
+  const result = await page.evaluate(async () => {
+    const deltas = [];
+    const a = ihtml.mountChat('#a', {onChatEvent(e) { if (e.type === 'assistant_delta') deltas.push(e.delta); }});
+    await a.ready();
+    await a.chat.send('stream');
+    const socket = sockets[0];
+    let seq = 0;
+    const emit = (type, data = {}) => socket.emit({type, run_id: 'stream', seq: ++seq, ...data});
+    emit('turn_start');
+    const observer = new MutationObserver(() => {});
+    observer.observe(a.root.querySelector('.ihtml-process'), {subtree: true, attributes: true, childList: true});
+    const chunk = '汉字 🪴 <b>\n';
+    emit('assistant_delta', {delta: chunk, content_format: 'text'});
+    observer.takeRecords();
+    for (let i = 0; i < 1023; i++) emit('assistant_delta', {delta: chunk});
+    const rewrites = observer.takeRecords().length;
+    observer.disconnect();
+    emit('assistant_done');
+    const answer = Array.from(a.root.querySelectorAll('.answer')).at(-1);
+    return {rewrites, count:deltas.length, matches: answer.textContent === chunk.repeat(1024), format:answer.dataset.contentFormat, tags:answer.children.length};
+  });
+  assert.deepEqual(result, {rewrites: 0, count: 1024, matches: true, format:'text', tags:0});
+});
+
+test('plain stream reuses a text node, reset cancels the old paint, final snapshot can replace the prefix', async t => {
+  const page = await fixture(t);
+  await page.clock.install();
+  await page.evaluate(async () => {
+    window.a = ihtml.mountChat('#a');
+    await a.ready();
+    await a.chat.send('hello');
+    let seq = 0;
+    window.sendEvent = (type, data = {}) => sockets[0].emit({type,run_id:'one',seq:++seq,...data});
+    sendEvent('turn_start');
+    sendEvent('assistant_delta',{delta:'prefix', content_format:'text'});
+  });
+  await page.clock.runFor(100);
+  await page.evaluate(() => {
+    window.answer = Array.from(a.root.querySelectorAll('.answer')).at(-1);
+    window.firstText = answer.firstChild;
+    sendEvent('assistant_delta', {delta:'<strong>not HTML</strong>'});
+  });
+  await page.clock.runFor(100);
+  assert.deepEqual(await page.evaluate(() => [answer.firstChild === firstText, answer.textContent]), [true,'prefix<strong>not HTML</strong>']);
+  await page.evaluate(() => {
+    sendEvent('assistant_delta',{delta:'old paint'});
+    sendEvent('assistant_reset',{content_format:'markdown'});
+    sendEvent('assistant_delta',{delta:'**new content**'});
+  });
+  await page.clock.runFor(100);
+  assert.equal(await page.evaluate(() => answer.querySelector('strong')?.textContent),'new content');
+  await page.evaluate(() => sendEvent('assistant_done',{message:'final', content_format:'text'}));
+  await page.clock.runFor(100);
+  assert.equal(await page.evaluate(() => answer.textContent),'final');
+});
+
+test('continuation resets byte limit, pending render and format of the previous run', async t => {
+  const page = await fixture(t);
+  const result = await page.evaluate(async () => {
+    const a = ihtml.mountChat('#a');
+    await a.ready();
+    await a.chat.send('start');
+    const socket = sockets[0];
+    socket.emit({type:'turn_start',run_id:'old',seq:1});
+    socket.emit({type:'assistant_delta',run_id:'old',seq:2,delta:'x'.repeat(512*1024+1),content_format:'text'});
+    socket.emit({type:'assistant_done',run_id:'old',seq:3,continuation_pending:true});
+    socket.emit({type:'turn_start',run_id:'new',seq:1});
+    socket.emit({type:'assistant_delta',run_id:'new',seq:2,delta:'**继续**',content_format:'markdown'});
+    socket.emit({type:'assistant_done',run_id:'new',seq:3});
+    const answer = Array.from(a.root.querySelectorAll('.answer')).at(-1);
+    return [answer.textContent,answer.dataset.contentFormat,answer.querySelector('strong')?.textContent];
+  });
+  assert.deepEqual(result,['继续','markdown','继续']);
+});
+
+test('task panel keeps controls stable on progress, binds confirmation to a version and never replays controls', async t => {
+  const page = await fixture(t);
+  await page.clock.install();
+  await page.evaluate(async () => {
+    window.job = {id:'task', title:'Report', version:'v1', total:100, done:2, actions:['pause','cancel']};
+    window.reads = 0;
+    window.commands = [];
+    window.a = ihtml.mountChat('#a', {tasks: {
+      list: async () => { reads++; return {items:[job]}; },
+      control: ({id,version,action}) => new Promise((resolve, reject) => {
+        commands.push({id,version,action});
+        window.rejectControl = reject;
+      }),
+    }});
+    await a.ready();
+  });
+  assert.equal(await page.evaluate(() => reads), 0);
+  const toggle = page.locator('.ihtml-job-toggle');
+  await toggle.click();
+  await page.locator('.ihtml-job progress').waitFor();
+  await page.evaluate(() => {
+    window.pauseButton = document.querySelector('.ihtml-job button');
+    pauseButton.focus();
+    job.done = 30;
+  });
+  await page.clock.fastForward(4100);
+  assert.deepEqual(await page.evaluate(() => [reads, document.activeElement === pauseButton, document.querySelector('progress').value]), [2,true,30]);
+  const cancel = page.getByRole('button', {name:'Cancel task',exact:true});
+  await cancel.click();
+  await page.evaluate(() => { window.oldConfirm = document.querySelector('.ihtml-job-confirm'); job.version = 'v2'; });
+  await page.clock.fastForward(4100);
+  assert.equal(await page.locator('.ihtml-job-confirm').count(), 0);
+  await page.evaluate(() => oldConfirm.click());
+  assert.deepEqual(await page.evaluate(() => commands), []);
+  await cancel.click();
+  await page.clock.fastForward(4100);
+  await page.evaluate(() => {
+    const confirm = document.querySelector('.ihtml-job-confirm');
+    confirm.click(); confirm.click();
+  });
+  await page.waitForFunction(() => commands.length);
+  await toggle.click();
+  await toggle.click();
+  await page.clock.fastForward(8000);
+  assert.equal(await page.evaluate(() => reads), 4, 'no polling during confirmation or hidden retry of a control');
+  await page.evaluate(() => rejectControl(new Error('PRIVATE HOST ERROR')));
+  await page.waitForFunction(() => reads === 5);
+  assert.match(await page.locator('.ihtml-job-note').innerText(), /unconfirmed/i);
+  await page.clock.fastForward(4100);
+  assert.deepEqual(await page.evaluate(() => commands), [{id:'task',version:'v2',action:'cancel'}]);
+  assert.equal(await page.locator('.ihtml-job-confirm').count(), 0);
+});
+
+test('task panel commits cursors only with successful pages and retries the intended page', async t => {
+  const page = await fixture(t);
+  await page.evaluate(async () => {
+    window.pages = [];
+    window.a = ihtml.mountChat('#a', {tasks:{
+      list: async ({cursor}) => {
+        pages.push(cursor);
+        if (pages.length === 2) throw new Error('PRIVATE HOST ERROR');
+        return cursor ? {items:[{id:2,title:'Second'}]} : {items:[{id:1,title:'First'}],cursor:'opaque'};
+      }, control:async () => {},
+    }});
+    await a.ready();
+  });
+  await page.locator('.ihtml-job-toggle').click();
+  const next = page.getByRole('button',{name:'Next',exact:true});
+  const prev = page.getByRole('button',{name:'Previous',exact:true});
+  await next.click();
+  await page.locator('.ihtml-job-note').waitFor();
+  assert.equal(await page.locator('.ihtml-job strong').innerText(), 'First');
+  assert.equal(await prev.count(), 0);
+  assert.doesNotMatch(await page.locator('.ihtml-jobs').innerText(), /PRIVATE/);
+  await page.locator('.ihtml-job-heading > button:not(.ihtml-job-toggle)').click();
+  await prev.waitFor();
+  assert.equal(await page.locator('.ihtml-job strong').innerText(), 'Second');
+  assert.equal(await next.count(), 0);
+  await prev.click();
+  await next.waitFor();
+  assert.deepEqual(await page.evaluate(() => pages), ['', 'opaque', 'opaque', '']);
+  assert.equal(await prev.count(), 0);
+});
+
+test('task panel stops hidden reads, ignores stale host results and clears on identity change', async t => {
+  const page = await fixture(t);
+  await page.evaluate(async () => {
+    window.reads = [];
+    window.a = ihtml.mountChat('#a', {tasks:{
+      list: ({signal}) => new Promise(resolve => reads.push({signal,resolve})), control:async () => {},
+    }});
+    await a.ready();
+  });
+  const toggle = page.locator('.ihtml-job-toggle');
+  await toggle.click();
+  await page.waitForFunction(() => reads.length === 1);
+  await page.evaluate(() => { document.querySelector('#a').style.display = 'none'; });
+  await page.waitForFunction(() => reads[0].signal.aborted);
+  await page.evaluate(() => { document.querySelector('#a').style.display = 'block'; });
+  await page.waitForFunction(() => reads.length === 2);
+  await page.evaluate(() => {
+    reads[1].resolve({items:[{id:'1',title:'New'}]});
+    reads[0].resolve({items:[{id:'1',title:'Old'}]});
+  });
+  assert.equal(await page.locator('.ihtml-job strong').innerText(), 'New');
+  await page.evaluate(async () => { identity='bob'; await a.refreshAuth(); });
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(await page.locator('.ihtml-job').count(), 0);
+  await toggle.click();
+  await page.waitForFunction(() => reads.length === 3);
+  await page.evaluate(() => { a.destroy(); reads[2].resolve({items:[{id:'1',title:'Late'}]}); });
+  assert.equal(await page.evaluate(() => reads[2].signal.aborted), true);
+  assert.equal(await page.locator('.ihtml-jobs').count(), 0);
+});
+
+test('task panel scrolls inside the composer without covering pager, file controls or send', async t => {
+  const page = await fixture(t);
+  await page.evaluate(async () => {
+    agentModes = ['fast'];
+    document.body.style.margin = '0';
+    document.querySelector('#a').style.height = '100dvh';
+    const items = Array.from({length:15}, (_, i) => ({id:i, title:'Long'.repeat(50), version:1, actions:['pause','cancel']}));
+    window.a = ihtml.mountChat('#a', {tasks:{list:async () => ({items, cursor:'more'}),control:async () => {}}, attachments:ihtml.chatAttachments()});
+    await a.ready();
+  });
+  await page.locator('.ihtml-job-toggle').click();
+  await page.locator('.ihtml-job').first().waitFor();
+  for (const [width,height] of [[320,480], [390,760], [850,710]]) {
+    await page.setViewportSize({width,height});
+    const metrics = await page.evaluate(() => {
+      const els = ['.ihtml-chat-extras','.ihtml-job-list','.ihtml-job-heading','.ihtml-chat-attachments','textarea','.ihtml-chat-foot > button'].map(sel => a.root.querySelector(sel));
+      const [extras, list, heading, files, input, send] = els.map(el => el.getBoundingClientRect());
+      return [
+        els[1].scrollHeight > list.height,
+        heading.bottom <= list.top + 1 && list.bottom <= files.top + 1,
+        files.bottom <= input.top + 1 && input.width > send.width * 2,
+        Math.abs(input.bottom - send.bottom) < 1 && send.right <= innerWidth,
+        extras.top >= 0 && els[0].scrollWidth <= extras.width + 1 && send.bottom <= innerHeight,
+      ];
+    });
+    assert.deepEqual(metrics, [true,true,true,true,true], String(width));
+  }
+});
+
+test('notification observer recovers from a hung load even when the host ignores abort', async t => {
+  const page = await fixture(t);
+  await page.clock.install();
+  await page.evaluate(() => {
+    window.loads = 0; window.updates = []; window.errors = 0;
+    window.observer = ihtml.observeNotifications({
+      load: ({signal}) => {
+        if (++loads === 1) return new Promise(resolve => { window.release = resolve; window.firstSignal = signal; });
+        return {unread:7};
+      },
+      onError: () => errors++,
+      onUpdate: value => updates.push(value.unread),
+    });
+  });
+  await page.clock.runFor(50);
+  await page.evaluate(() => observer.refresh());
+  await page.clock.fastForward(30010);
+  await page.clock.runFor(50);
+  await page.evaluate(() => { release({unread:99}); observer.destroy(); });
+  assert.deepEqual(await page.evaluate(() => [firstSignal.aborted,errors,loads,updates]), [true,1,2,[7]]);
+});
+
+test('programmatic draft enables send, a failed handshake preserves it and a later draft wins', async t => {
+  const page = await fixture(t);
+  await page.evaluate(async () => {
+    window.first = true;
+    window.a = ihtml.mountChat('#a', {
+      connectionAuth: async () => {
+        if (first) { first=false; throw Object.assign(new Error('offline'), {status:403}); }
+        return new Promise(resolve => { window.openConnection = resolve; });
+      },
+    });
+    await a.ready();
+    a.chat.draft('Unsent draft');
+  });
+  const send = page.locator('.ihtml-chat-foot > button');
+  const input = page.locator('#a textarea');
+  assert.equal(await send.isEnabled(), true);
+  assert.equal(await page.evaluate(() => a.chat.send()), false);
+  assert.equal(await input.inputValue(), 'Unsent draft');
+  assert.equal(await page.locator('.ihtml-msg.user').count(), 0);
+  await page.evaluate(() => { window.pending = a.chat.send(); });
+  await page.waitForFunction(() => !!window.openConnection);
+  assert.equal(await page.evaluate(async () => { a.chat.draft('Next question'); openConnection('ticket'); return pending; }), true);
+  assert.equal(await input.inputValue(), 'Next question');
+  assert.deepEqual(await page.evaluate(() => sockets[0].sent.map(f => f.messages[0].content)), ['Unsent draft']);
+});
+
+test('cancelling preparation in background mode aborts files without cancelling the session', async t => {
+  const page = await fixture(t);
+  await page.evaluate(async () => {
+    backgroundExecution = true;
+    window.a = ihtml.mountChat('#a', {attachments: {
+      ...ihtml.chatAttachments(),
+      prepare: (files, signal) => new Promise(resolve => { window.releaseFiles = resolve; window.fileSignal = signal; }),
+    }});
+    await a.ready();
+  });
+  await page.locator('input[type=file]').last().setInputFiles({name:'report.txt',mimeType:'text/plain',buffer:Buffer.from('data')});
+  await page.evaluate(() => { window.pending = a.chat.send('Summarize it'); });
+  await page.waitForFunction(() => !!window.releaseFiles);
+  assert.equal(await page.evaluate(async () => { a.chat.cancel(); return pending; }), false);
+  assert.deepEqual(await page.evaluate(() => {
+    releaseFiles([{name:'report.txt',mime:'text/plain',data:'ZA=='}]);
+    return [fileSignal.aborted, a.chat.busy, sockets.flatMap(s => s.sent)];
+  }), [true, false, []]);
+  assert.equal(await page.locator('#a textarea').inputValue(), 'Summarize it');
+  assert.equal(await page.locator('.ihtml-chat-attachment-chip').count(), 1);
+  await page.evaluate(() => a.chat.clear());
+  assert.equal(await page.locator('.ihtml-chat-attachment-chip').count(), 0);
+  await page.evaluate(async () => { identity = 'bob'; await a.refreshAuth(); });
+  assert.equal(await page.locator('#a textarea').inputValue(), '');
+});
+
+test('default attachment preparation reads images asynchronously and enforces binary and file budgets', async t => {
+  const page = await fixture(t);
+  const result = await page.evaluate(async () => {
+    const attachments = ihtml.chatAttachments();
+    const prepare = files => attachments.prepare(files, new AbortController().signal);
+    const small = new File(['12345'],'test.txt');
+    const canvas = document.createElement('canvas');
+    canvas.width = 2000; canvas.height = 1000;
+    const png = await new Promise(resolve => canvas.toBlob(resolve));
+    const files = await prepare([small, new File([png],'large.png',{type:'image/png'})]);
+    const img = new Image();
+    img.src = 'data:image/jpeg;base64,' + files[1].data;
+    await img.decode();
+    const errors = [];
+    for (const invalid of [
+      Array(5).fill(small), [new File(['item'],'demo.constructor')],
+      [new File([new Uint8Array(65537)],'too-large.md')],
+      [small, new File([new Uint8Array(4 * 1024 * 1024 - 4)],'large.pdf')],
+    ]) {
+      try { await prepare(invalid); } catch (e) { errors.push(e.message); }
+    }
+    return [files[0],files[1].mime,img.naturalWidth,img.naturalHeight,errors];
+  });
+  assert.deepEqual(result.slice(0,4), [{name:'test.txt',mime:'text/plain',data:'MTIzNDU='}, 'image/jpeg',1600,800]);
+  assert.equal(result[4].length, 4);
+  assert.match(result[4][3], /4 MB/);
+});
+
+test('default attachment abort releases the physical reader and does not start the next file', async t => {
+  const page = await fixture(t);
+  const result = await page.evaluate(async () => {
+    let started = 0, stopped = 0;
+    window.FileReader = class extends EventTarget {
+      readAsDataURL() { started++; }
+      abort() { stopped++; }
+    };
+    const controller = new AbortController();
+    const file = new File(['data'], 'report.txt');
+    const pending = ihtml.chatAttachments().prepare([file,file],controller.signal);
+    controller.abort();
+    try { await pending; } catch (error) { return [error.name,started,stopped]; }
+  });
+  assert.deepEqual(result, ['AbortError',1,1]);
+});
+
+test('a successful attachment submission consumes only the submitted files', async t => {
+  const page = await fixture(t);
+  await page.evaluate(async () => {
+    window.a = ihtml.mountChat('#a', {attachments:ihtml.chatAttachments()});
+    await a.ready();
+  });
+  await page.locator('input[type=file]').last().setInputFiles({name:'hello.txt',mimeType:'text/plain',buffer:Buffer.from('hello')});
+  assert.equal(await page.locator('.ihtml-chat-foot > button').isEnabled(), true);
+  assert.equal(await page.evaluate(() => a.chat.send()), true);
+  assert.equal(await page.locator('.ihtml-chat-attachment-chip').count(), 0);
+  assert.deepEqual(await page.evaluate(() => sockets[0].sent[0].attachments), [{name:'hello.txt',mime:'text/plain',data:'aGVsbG8='}]);
+});
+
+test('video preparation waits for a decoded frame, exports only three images and releases the video', async t => {
+  const page = await fixture(t);
+  const result = await page.evaluate(async () => {
+    const original = document.createElement.bind(document);
+    const seeks = [];
+    let decoded = false, released = false;
+    // A canvas is a deterministic video stand-in for machines without
+    // optional codecs. Metadata alone does not make a frame drawable.
+    const video = original('canvas');
+    video.width = video.videoWidth = 12;
+    video.height = video.videoHeight = 8;
+    video.duration = 10;
+    video.load = () => { released = true; };
+    Object.defineProperties(video, {
+      src: {set() {
+        queueMicrotask(() => {
+          video.dispatchEvent(new Event('loadedmetadata'));
+          setTimeout(() => { decoded = true; video.dispatchEvent(new Event('loadeddata')); }, 10);
+        });
+      }},
+      currentTime: {set(time) {
+        seeks.push([time,decoded]);
+        queueMicrotask(() => video.dispatchEvent(new Event('seeked')));
+      }},
+    });
+    document.createElement = (name, opts) => name === 'video' ? video : original(name, opts);
+    const [note, ...images] = await ihtml.chatAttachments().prepare([new File(['movie'], 'demo.mp4')], new AbortController().signal);
+    return {seeks,released,note:note.mime,types:images.map(img => img.mime)};
+  });
+  assert.deepEqual(result, {seeks:[[1.5,true],[5,true],[8.5,true]],released:true,note:'text/plain',types:Array(3).fill('image/jpeg')});
+});
+
+test('failed sends leave no phantom transcript and synchronous host replies keep their turn', async t => {
+  const page = await fixture(t);
+  const results = await page.evaluate(async () => {
+    let reject = true;
+    WebSocket.prototype.send = function(data) {
+      if (reject) throw new Error('unavailable');
+      this.sent.push(JSON.parse(data));
+      this.emit({type:'turn_start',run_id:'r',seq:1});
+      this.emit({type:'assistant_done',run_id:'r',seq:2,message:'Delivered',content_format:'text'});
+    };
+    const a = ihtml.mountChat('#a', {starters:['Draft']});
+    await a.ready();
+    const first = await a.chat.send('First try');
+    const failed = [first, a.chat.busy, a.chat.getMessages().length, a.root.querySelector('textarea').value, a.root.querySelectorAll('.ihtml-msg.user').length];
+    reject = false;
+    const retry = await a.chat.send();
+    return [failed, retry, a.chat.busy, a.chat.getMessages().map(m => m.content), sockets[0].sent.length];
+  });
+  assert.deepEqual(results, [[false,false,0,'First try',0],true,false,['First try','Delivered'],1]);
+});
+
+test('task polling retries numeric cursor zero without losing the reader’s page', async t => {
+  const page = await fixture(t);
+  await page.clock.install();
+  await page.evaluate(async () => {
+    window.pages = [];
+    window.a = ihtml.mountChat('#a', {tasks:{
+      list: async ({cursor}) => {
+        pages.push(cursor);
+        if (pages.length === 2) throw new Error('temporary');
+        return cursor === 0 ? {items:[{id:2,title:'Second'}]} : {items:[{id:1,title:'First'}],cursor:0};
+      }, control:async () => {},
+    }});
+    await a.ready();
+  });
+  await page.locator('.ihtml-job-toggle').click();
+  await page.getByRole('button',{name:'Next',exact:true}).click();
+  await page.getByText('First',{exact:true}).waitFor();
+  await page.clock.fastForward(4100);
+  await page.getByText('Second',{exact:true}).waitFor();
+  assert.deepEqual(await page.evaluate(() => pages), ['',0,0]);
+});
+
+test('a host fading back in resumes the open task panel without another click or resize', async t => {
+  const page = await fixture(t);
+  await page.evaluate(async () => {
+    window.reads = [];
+    window.a = ihtml.mountChat('#a', {tasks:{
+      list: ({signal}) => new Promise(resolve => reads.push({signal,resolve})),
+      control: async () => {},
+    }});
+    await a.ready();
+  });
+  await page.locator('.ihtml-job-toggle').click();
+  await page.waitForFunction(() => reads.length === 1);
+  await page.evaluate(() => { document.querySelector('#a').style.opacity = '0'; });
+  await page.waitForFunction(() => reads[0].signal.aborted, null, {timeout:2000});
+  await page.evaluate(async () => {
+    const host = document.querySelector('#a');
+    host.style.transition = 'opacity 100ms linear';
+    getComputedStyle(host).opacity;
+    host.style.opacity = '1';
+    await Promise.all(host.getAnimations().map(a => a.finished));
+  });
+  await page.waitForFunction(() => reads.length === 2, null, {timeout:2000});
+  assert.equal(await page.evaluate(() => reads[1].signal.aborted), false);
 });

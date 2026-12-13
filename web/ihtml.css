@@ -1986,7 +1986,7 @@ html.ihtml-standalone .ihtml-app { min-height: 100vh; }
   grid-column: 1; grid-row: 2; min-width: 0; padding-left: 3px;
   color: var(--ui-text-muted); font-size: 11px; line-height: 1.3;
 }
-.ihtml-chat-foot button {
+.ihtml-chat-foot > button {
   grid-column: 2; grid-row: 1; align-self: end;
   min-width: 68px; min-height: 44px; padding: 10px 16px; font: inherit; font-size: 14px; font-weight: 700; cursor: pointer;
   white-space: nowrap;
@@ -1994,9 +1994,9 @@ html.ihtml-standalone .ihtml-app { min-height: 100vh; }
   background: var(--ui-primary); color: var(--ui-primary-contrast);
   transition: filter 0.15s ease;
 }
-.ihtml-chat-foot button:hover { filter: brightness(1.08); }
-.ihtml-chat-foot button.stop { background: var(--ui-err); }
-.ihtml-chat-foot button:disabled { opacity: 0.5; cursor: not-allowed; }
+.ihtml-chat-foot > button:hover { filter: brightness(1.08); }
+.ihtml-chat-foot > button.stop { background: var(--ui-err); }
+.ihtml-chat-foot > button:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .ihtml-sysnote {
   align-self: center; padding: 2px 12px; border-radius: 999px;
@@ -2063,7 +2063,7 @@ html.ihtml-standalone .ihtml-app { min-height: 100vh; }
     padding: 9px calc(12px + env(safe-area-inset-right)) calc(9px + env(safe-area-inset-bottom)) calc(12px + env(safe-area-inset-left));
   }
   .ihtml-chat-foot .hint { display: none; }
-  .ihtml-chat-foot button { min-width: 62px; padding-inline: 13px; }
+  .ihtml-chat-foot > button { min-width: 62px; padding-inline: 13px; }
   .ihtml-root.ihtml-has-actions .ihtml-app { padding-bottom: calc(94px + env(safe-area-inset-bottom)); }
   .ihtml-actions {
     left: 10px; right: 10px; bottom: calc(8px + env(safe-area-inset-bottom));
@@ -2087,7 +2087,7 @@ html.ihtml-standalone .ihtml-app { min-height: 100vh; }
 /* 移动端触摸目标下限 */
 .ihtml-root.ihtml-mobile .ui-btn, .ihtml-root.ihtml-mobile .ihtml-chat-head button,
 .ihtml-root.ihtml-mobile .ihtml-hostmenu .mi { min-height: 42px; }
-.ihtml-root.ihtml-mobile .ihtml-chat-foot button { min-height: 44px; }
+.ihtml-root.ihtml-mobile .ihtml-chat-foot > button { min-height: 44px; }
 
 .ihtml-root .t-review { margin: 12px 0; max-width: 100%; overflow-x: auto; }
 .ihtml-root .t-review table { width: 100%; border-collapse: collapse; font-size: 12px; table-layout: fixed; }
@@ -2192,6 +2192,7 @@ html.ihtml-standalone .ihtml-app { min-height: 100vh; }
 .ihtml-root .ihtml-tool-batch:not([open]) .t-batch-operation { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ihtml-root .ihtml-tool-batch .t-batch-status { font-size: 12px; color: var(--ui-text-muted); min-width: 0; max-width: 16ch; overflow-wrap: anywhere; }
 .ihtml-root .ihtml-tool-batch > :not(summary) { margin-top: 10px; }
+.ihtml-root .ihtml-tool-batch:not([open]) > :not(summary) { display: none; }
 .ihtml-root .ihtml-tool-batch .t-batch-title { font-size: 1.05em; }
 .ihtml-root .ihtml-tool-batch .t-batch-operation, .ihtml-root .ihtml-tool-batch .t-batch-status { margin: 0; overflow-wrap: anywhere; }
 .ihtml-root .ihtml-tool-batch .t-batch-list > summary { cursor: pointer; min-height: 36px; padding: 6px 0; }
@@ -2266,17 +2267,78 @@ html.ihtml-standalone .ihtml-app { min-height: 100vh; }
 .ihtml-root .t-review-pages small {color:var(--ui-text-muted)}
 .ihtml-root .t-review-pages .ui-btn {min-height:40px;padding:6px 10px}
 
-.ihtml-chat-attachments { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; }
-.ihtml-chat-attachments button { min-width: 0; min-height: 32px; padding: 4px 9px; color: var(--ui-text); background: var(--ui-surface); border: 1px solid var(--ui-line); font-size: 12px; }
-.ihtml-chat-attachment-list { display: flex; flex-wrap: wrap; min-width: 0; gap: 4px; }
-.ihtml-chat-attachments .ihtml-chat-attachment-chip { max-width: 225px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ihtml-chat-attachment-error:not(:empty) { flex-basis: 100%; color: var(--ui-err); font-size: 12px; }
-.ihtml-root .ihtml-jobs { font-size: 13px; margin-bottom: 6px; min-width: 0; }
-.ihtml-root .ihtml-jobs summary { cursor: pointer; color: var(--ui-primary); padding: 4px 0; }
-.ihtml-root .ihtml-job-list { max-height: min(32vh,340px); overflow: auto; overscroll-behavior: contain; }
-.ihtml-root .ihtml-job { padding: 10px 4px; display: grid; gap: 5px; border-bottom: 1px solid var(--ui-line); overflow-wrap: anywhere; }
-.ihtml-root .ihtml-job progress { width: 100%; height: 6px; accent-color: var(--ui-primary); }
-.ihtml-root .ihtml-job-actions { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
-.ihtml-root .ihtml-job-actions a { color:var(--ui-primary); padding:5px; }
-.ihtml-root .ihtml-job-list button { font-size:12px; padding:5px 9px; border:1px solid var(--ui-line); color:var(--ui-text); background:var(--ui-surface); }
-.ihtml-root .ihtml-job-note:not(:empty) { color:var(--ui-err); overflow-wrap:anywhere; }
+/* Optional controls share one full-width row. Only the send button sizes
+   the narrow grid column, even with a long file name or an open task list. */
+.ihtml-chat-foot.has-extras {
+  max-height: 68%;
+  grid-template-rows: minmax(0, auto) auto auto;
+}
+.ihtml-chat-foot.has-extras textarea, .ihtml-chat-foot.has-extras > button { grid-row: 2; }
+.ihtml-chat-foot.has-extras .hint { grid-row: 3; }
+.ihtml-chat-extras {
+  grid-column: 1 / -1; grid-row: 1; min-width: 0; min-height: 0; align-self: stretch;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 2px 8px;
+  overflow: auto; overscroll-behavior: contain; max-height: min(45dvh, 360px);
+  font-size: 13px; line-height: 1.45; color: var(--ui-text);
+}
+.ihtml-chat-extras :is(button, a) {
+  min-width: 0; min-height: 32px; padding: 5px 8px; border: none; border-radius: 8px;
+  background: transparent; color: var(--ui-primary-text); cursor: pointer;
+  font: inherit; font-weight: 550; white-space: normal; overflow-wrap: anywhere;
+}
+.ihtml-chat-extras :is(button, a):hover { background: var(--ui-primary-soft); }
+.ihtml-chat-extras :is(button, a):focus-visible { outline: 2px solid var(--ui-focus); outline-offset: -2px; }
+.ihtml-chat-extras :is(button, a):disabled, .ihtml-chat-extras [inert] { opacity: .55; cursor: default; }
+.ihtml-chat-extras [hidden] { display: none; }
+.ihtml-chat-attachments, .ihtml-chat-attachment-list, .ihtml-job-actions {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; min-width: 0; max-width: 100%;
+}
+.ihtml-chat-attachments { flex-shrink: 0; }
+.ihtml-chat-attachments button { color: var(--ui-text); }
+.ihtml-chat-attachment-list:not(:empty) {
+  flex: 1 0 100%; flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; padding-bottom: 4px;
+}
+.ihtml-chat-attachment-list:empty, .ihtml-chat-attachment-error:empty, .ihtml-job-note:empty { display: none; }
+.ihtml-chat-attachments .ihtml-chat-attachment-chip {
+  flex-shrink: 0; max-width: min(100%, 240px); background: var(--ui-primary-soft); color: var(--ui-primary-text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ihtml-chat-attachment-error, .ihtml-job-note, .ihtml-job-empty {
+  color: var(--ui-text-muted); padding: 3px 8px; font-size: 12px; overflow-wrap: anywhere;
+}
+.ihtml-chat-attachment-error { flex-basis: 100%; color: var(--ui-err); }
+.ihtml-chat-extras.has-open-jobs { flex-flow: column nowrap; align-items: stretch; }
+.ihtml-jobs { display: flex; flex-direction: column; min-height: 0; min-width: 0; max-width: 100%; overflow-y: auto; }
+.ihtml-job-heading { display: flex; flex-shrink: 0; align-items: center; flex-wrap: wrap; gap: 2px 6px; }
+.ihtml-job-heading > .ihtml-job-actions { margin-inline-start: auto; }
+.ihtml-job-heading .ihtml-job-toggle { display: inline-flex; align-items: center; gap: 8px; text-align: start; }
+.ihtml-job-toggle::before {
+  content: ''; width: 6px; height: 6px; flex: none; border: solid currentColor; border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+.ihtml-job-toggle[aria-expanded="true"]::before { transform: translateY(-2px) rotate(45deg); }
+.ihtml-job-list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.ihtml-job-list:not(:empty) { min-height: 60px; }
+.ihtml-job-list:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: -2px; }
+.ihtml-job {
+  padding: 8px 8px 4px; display: grid; gap: 4px; grid-template-columns: minmax(0, 1fr);
+  border-top: 1px solid var(--ui-border); overflow-wrap: anywhere;
+}
+.ihtml-job > span { color: var(--ui-text-muted); }
+.ihtml-job progress { width: 100%; height: 5px; margin: 2px 0; accent-color: var(--ui-primary); }
+@media (forced-colors: none) {
+  .ihtml-job progress {
+    appearance: none; border: none; border-radius: 999px; overflow: hidden;
+    background: var(--ui-border);
+  }
+  .ihtml-job progress::-webkit-progress-bar { background: transparent; }
+  .ihtml-job progress::-webkit-progress-value { background: var(--ui-primary); border-radius: 999px; }
+  .ihtml-job progress::-moz-progress-bar { background: var(--ui-primary); border-radius: 999px; }
+}
+.ihtml-job-actions a { display: inline-flex; align-items: center; text-decoration: none; }
+.ihtml-job-actions .ihtml-job-confirm { color: var(--ui-err); background: color-mix(in srgb, var(--ui-err) 10%, transparent); }
+.ihtml-job > .ihtml-job-actions { margin-inline-start: -8px; }
+.ihtml-mobile .ihtml-chat-extras :is(button, a) { min-height: 44px; }
+@media (pointer: coarse) {
+  .ihtml-chat-extras :is(button, a) { min-height: 44px; }
+}
