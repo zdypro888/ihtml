@@ -265,26 +265,10 @@ func htmlEscape(s string) string {
 	return r.Replace(s)
 }
 
-// UIAssets serves only the trusted SDK script and styles. Hosts embedding
-// mountChat can reuse the UI without installing a workspace or its write APIs.
-// Mount behind the host's own authentication if desired.
-func UIAssets() http.Handler {
-	h := &Handler{}
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /ihtml.js", h.handleBundle("text/javascript; charset=utf-8", "web/ihtml-lib.js", "web/ihtml.js"))
-	mux.HandleFunc("GET /ihtml.css", h.handleAsset("web/ihtml.css", "text/css; charset=utf-8"))
-	mux.HandleFunc("GET /ihtml-push-sw.js", h.handleAsset("web/ihtml-push-sw.js", "text/javascript; charset=utf-8"))
-	return mux
-}
-
 func (h *Handler) routes() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", h.handlePage)
-	// /ihtml.js = 标准库 + 内核 拼接下发(宿主只需引入一个脚本)
-	assets := UIAssets()
-	mux.Handle("GET /ihtml.js", assets)
-	mux.Handle("GET /ihtml.css", assets)
-	mux.Handle("GET /ihtml-push-sw.js", assets)
+	registerUIAssets(mux)
 
 	mux.HandleFunc("GET /api/config", h.withUser(h.handleConfig))
 	mux.HandleFunc("GET /api/items", h.withUser(h.handleListItems))
@@ -436,60 +420,7 @@ func (h *Handler) handlePage(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 	}
 	w.Header().Set("Content-Security-Policy", "frame-ancestors "+frameAncestors)
-	if match := r.Header.Get("If-None-Match"); match != "" && match == h.pageETag {
-		w.WriteHeader(http.StatusNotModified)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("ETag", h.pageETag)
-	_, _ = w.Write(h.page)
-}
-
-// handleBundle 把多个内嵌资源拼接成单个响应(带 ETag)。
-func (h *Handler) handleBundle(contentType string, paths ...string) http.HandlerFunc {
-	var buf bytes.Buffer
-	for _, p := range paths {
-		raw, err := webFS.ReadFile(p)
-		if err != nil {
-			panic(fmt.Sprintf("ihtml: embedded asset %s missing: %v", p, err))
-		}
-		buf.Write(raw)
-		buf.WriteString("\n;\n")
-	}
-	body := buf.Bytes()
-	etag := etagOf(body)
-	return func(w http.ResponseWriter, r *http.Request) {
-		if match := r.Header.Get("If-None-Match"); match != "" && match == etag {
-			w.WriteHeader(http.StatusNotModified)
-			return
-		}
-		w.Header().Set("Content-Type", contentType)
-		w.Header().Set("Cache-Control", "no-cache")
-		w.Header().Set("ETag", etag)
-		_, _ = w.Write(body)
-	}
-}
-
-// handleAsset 返回内核静态资源。保持 no-cache 语义(内核是"运行时",
-// 旧内核继续跑会与 AI 生成代码脱节), 但支持 ETag 协商缓存: 浏览器
-// 每次校验、未变更时 304 零传输。
-func (h *Handler) handleAsset(path, contentType string) http.HandlerFunc {
-	raw, err := webFS.ReadFile(path)
-	if err != nil {
-		panic(fmt.Sprintf("ihtml: embedded asset %s missing: %v", path, err))
-	}
-	etag := etagOf(raw)
-	return func(w http.ResponseWriter, r *http.Request) {
-		if match := r.Header.Get("If-None-Match"); match != "" && match == etag {
-			w.WriteHeader(http.StatusNotModified)
-			return
-		}
-		w.Header().Set("Content-Type", contentType)
-		w.Header().Set("Cache-Control", "no-cache")
-		w.Header().Set("ETag", etag)
-		_, _ = w.Write(raw)
-	}
+	serveUIContent(w, r, "text/html; charset=utf-8", h.pageETag, h.page)
 }
 
 // withUser 解析用户并注入处理函数, 失败回 401。
