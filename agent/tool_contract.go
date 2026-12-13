@@ -2,14 +2,9 @@ package agent
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
-	"strings"
-
-	"github.com/go-openapi/jsonpointer"
 )
 
 // ToolContract 仅声明能力，不替 AI 选择并行、等待、重试或业务步骤。
@@ -73,31 +68,6 @@ func (r *TaskRuntime) ResolveResultInput(ctx context.Context, scope string, ref 
 }
 
 var errResultPointer = errors.New("agent: invalid result pointer")
-
-func selectJSONPointer(body []byte, pointer string) ([]byte, error) {
-	var value any
-	decoder := json.NewDecoder(strings.NewReader(string(body)))
-	decoder.UseNumber()
-	if decoder.Decode(&value) != nil {
-		return nil, errResultPointer
-	}
-	return selectJSONValue(value, pointer)
-}
-
-func taskBodySHA(body []byte) string { sum := sha256.Sum256(body); return hex.EncodeToString(sum[:]) }
-
-// selectJSONValue 复用 JSON Pointer 标准库，不自建路径解析规则。
-func selectJSONValue(value any, pointer string) ([]byte, error) {
-	p, err := jsonpointer.New(pointer)
-	if err != nil {
-		return nil, errResultPointer
-	}
-	selected, _, err := p.Get(value)
-	if err != nil {
-		return nil, errResultPointer
-	}
-	return json.Marshal(selected)
-}
 
 func taskToolDigest(tool Tool, args json.RawMessage) string {
 	contract, _ := json.Marshal(tool.Contract)

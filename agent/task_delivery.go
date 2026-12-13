@@ -20,16 +20,26 @@ type TaskOutboxAdminStore interface {
 
 // DeliverTaskOutboxBatch 有界推进已提交事实，不调度业务。失败项已隔离时继续处理其余项，避免批首阻塞。
 func DeliverTaskOutboxBatch(ctx context.Context, store TaskOutboxStore, publisher TaskEventPublisher, owner string, limit int) (int, error) {
-	if limit < 1 || limit > 128 { return 0, ErrTaskConflict }
-	var failures error
+	if limit < 1 || limit > 128 {
+		return 0, ErrTaskConflict
+	}
+	var failures []error
 	count := 0
 	for range limit {
-		if err:=ctx.Err();err!=nil { return count, errors.Join(failures,err) }
-		claimed,err:=DeliverTaskOutbox(ctx,store,publisher,owner)
-		failures=errors.Join(failures,err)
-		if !claimed { break };count++
+		if err := ctx.Err(); err != nil {
+			failures = append(failures, err)
+			break
+		}
+		claimed, err := DeliverTaskOutbox(ctx, store, publisher, owner)
+		if err != nil {
+			failures = append(failures, err)
+		}
+		if !claimed {
+			break
+		}
+		count++
 	}
-	return count,failures
+	return count, errors.Join(failures...)
 }
 
 func failTaskDelivery(ctx context.Context, s TaskOutboxStore, e TaskOutboxEntry, cause error) error {
@@ -57,7 +67,7 @@ func (g *TaskOutboxGroup) ClaimOutbox(ctx context.Context, owner string, lease t
 	if len(g.Stores) == 0 {
 		return TaskOutboxEntry{}, false, nil
 	}
-	start := int(g.next.Add(1)-1) % len(g.Stores)
+	start := int((g.next.Add(1) - 1) % uint64(len(g.Stores)))
 	for n := 0; n < len(g.Stores); n++ {
 		i := (start + n) % len(g.Stores)
 		s := g.Stores[i]

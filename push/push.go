@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdh"
-	"crypto/elliptic"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -50,8 +49,7 @@ func NewSender(cfg Config) (*Sender, error) {
 	if err != nil || len(public) != 65 {
 		return nil, errors.New("push: invalid public key")
 	}
-	x, _ := elliptic.Unmarshal(elliptic.P256(), public)
-	if x == nil {
+	if _, err := ecdh.P256().NewPublicKey(public); err != nil {
 		return nil, errors.New("push: invalid public key")
 	}
 	key, keyErr := ecdh.P256().NewPrivateKey(private)
@@ -91,8 +89,7 @@ func ValidateSubscription(subscription Subscription) error {
 	if err != nil || len(public) != 65 {
 		return errors.New("push: invalid subscription key")
 	}
-	x, _ := elliptic.Unmarshal(elliptic.P256(), public)
-	if x == nil {
+	if _, err := ecdh.P256().NewPublicKey(public); err != nil {
 		return errors.New("push: invalid subscription key")
 	}
 	return nil

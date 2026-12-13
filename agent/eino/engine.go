@@ -600,12 +600,12 @@ func (e *Engine) newDeepAgent(
 	// result was persisted, so the Agent must verify state instead of replaying
 	// the call blindly.
 	patchMiddleware, err := patchtoolcalls.New(ctx, &patchtoolcalls.Config{
-		PatchedContentGenerator: func(_ context.Context, toolName, toolCallID string) (string, error) {
+		PatchedToolResultGenerator: func(_ context.Context, toolName, toolCallID string, _ *schema.ToolArgument) (*patchtoolcalls.PatchedToolResult, error) {
 			if toolName == "task_suspend" && req.WakeID != "" {
-				return "宿主已依据持久等待条件恢复当前事件；请使用本轮事件事实和当前工具核对原请求，不重复登记此前的等待。", nil
+				return &patchtoolcalls.PatchedToolResult{Content: "宿主已依据持久等待条件恢复当前事件。请使用本轮事件事实和当前工具核对原请求，避免重复登记此前的等待。"}, nil
 			}
-
-			return fmt.Sprintf("工具调用 %s（ID 为 %s）在会话中断前没有留下结果，执行状态未知。不要假定成功或失败；如仍与当前请求相关，先用只读能力核实当前状态，再决定是否继续。", toolName, toolCallID), nil
+			text := fmt.Sprintf("工具调用 %s（ID 为 %s）在会话中断前没有留下结果，执行状态未知。不要假定成功或失败。如仍与当前请求相关，先用只读能力核实当前状态，再决定是否继续。", toolName, toolCallID)
+			return &patchtoolcalls.PatchedToolResult{Content: text}, nil
 		},
 	})
 	if err != nil {

@@ -352,3 +352,35 @@ func TestSharedRateCanBeExplicitlyDisabledWithoutResurrection(t *testing.T) {
 		t.Fatal("old instance restored cooldown", err)
 	}
 }
+
+func TestOutboxBatchKeepsIndependentReceiptsAndErrors(t *testing.T) {
+	r := taskRuntimeFixture(t, TaskConfig{})
+	p := r.EventPublisher()
+	source, err := p.OpenSource(t.Context(), "scope", "native-transaction", "facts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := new(TaskOutboxGroup)
+	for _, id := range []string{"one", "two", "three"} {
+		entry, err := NewTaskOutboxEntry("scope", source.ID, id, "changed", json.RawMessage(`{"revision":9}`), time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.Stores = append(g.Stores, &faultOutbox{entry: entry})
+	}
+	g.next.Store(1 << 63)
+	n, err := DeliverTaskOutboxBatch(t.Context(), g, p, "owner", 12)
+	var failures interface{ Unwrap() []error }
+	if n != 6 || !errors.As(err, &failures) || len(failures.Unwrap()) != 3 {
+		t.Fatalf("claims=%d failures=%v", n, err)
+	}
+	page, err := r.ReadEvents(t.Context(), "scope", source.ID, 0, 8)
+	if err != nil || len(page.Events) != 3 {
+		t.Fatal("lost or duplicated facts", err, len(page.Events))
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if n, err := DeliverTaskOutboxBatch(ctx, g, p, "owner", 12); n != 0 || !errors.Is(err, context.Canceled) {
+		t.Fatal(n, err)
+	}
+}

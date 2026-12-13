@@ -97,7 +97,6 @@ func (s *EventStore) CreateEventSource(ctx context.Context, row agent.TaskEventS
 				return old, false, e
 			}
 			_, err = s.Sources.InsertOne(ctx, EventDocument{StorageVersion: agent.TaskStorageVersion, ID: s.SourceID(row.Scope, row.ID), Subject: s.Subject, Conversation: s.Conversation, Source: row})
-			created := err == nil
 			if mongo.IsDuplicateKeyError(err) {
 				var old agent.TaskEventSource
 				old, err = s.GetEventSource(ctx, row.Scope, row.ID)
@@ -113,7 +112,7 @@ func (s *EventStore) CreateEventSource(ctx context.Context, row agent.TaskEventS
 			if err != nil {
 				return row, false, err
 			}
-			created = result.MatchedCount == 1
+			created := result.MatchedCount == 1
 			if !created {
 				err = s.Catalogs.FindOne(ctx, bson.M{"_id": catalogID, "subject": s.Subject, "conversation": s.Conversation, "scope": row.Scope, "sources": bson.M{"$elemMatch": bson.M{"id": row.ID, "key": key, "labelDigest": labelDigest, "published": true}}}).Err()
 				if errors.Is(err, mongo.ErrNoDocuments) {
