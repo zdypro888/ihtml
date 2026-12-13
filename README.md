@@ -71,7 +71,7 @@ asynchronous cancellation lanes while sharing the execution-context primitive.
 
 旧的 `ihtml.New` / `chat.New` 为兼容保留；新集成推荐 `NewHandler` / `NewChecked`，让所有配置错误在开始监听前返回。公共协议字符串均有导出常量，模型能力响应带 `protocol_version`。当前仍处于 pre-v1 阶段；发布 v1 前会继续保持新增优先、破坏性调整集中并提供迁移说明。
 
-完整兼容约定见 [COMPATIBILITY.md](COMPATIBILITY.md)，未发布变更见 [CHANGELOG.md](CHANGELOG.md)。许可证为 [MIT](LICENSE)，最低 Go 版本 1.26.9（官方 OpenAI SDK 要求 Go 1.26，使用已修补版本；CI 同时验证最低系列与最新稳定版）；正式发版前仍需由项目所有者打首个 semver tag。
+完整兼容约定见 [COMPATIBILITY.md](COMPATIBILITY.md)，未发布变更见 [CHANGELOG.md](CHANGELOG.md)。许可证为 [MIT](LICENSE)，最低 Go 版本以 `go.mod` 为准，当前为 1.27.4。CI 同时验证模块最低版本与最新稳定版。正式发版前仍需由项目所有者打首个 semver tag。
 
 ### 独立 AI 助手与复用指南
 
@@ -105,6 +105,8 @@ const offTheme = assistant.theme.onChange(theme => observeTheme(theme));
 ```
 
 `mountChat` 的宿主可以提供 `attachments` 选项：`choices` 定义相机、相册或文件等浏览器选择器，`maxFiles` 定义数量，`defaultPrompt` 提供仅发送附件时的提问。选择器只在明确发送时调用 `prepare(files, signal)`；返回的 `{name, mime, data}`（data 为 Base64）随当前 WebSocket 用户事件发送。宿主负责身份、内容校验、字节预算、格式转换和留存。Eino 宿主可将校验后的内容交给 `agent.TurnRequest.InputAttachments`；目前支持文本、图片以及 Responses 接口原生 PDF，可直接使用 `attachments: ihtml.chatAttachments()`，配合 Go 端 `attachment.Prepare` 和 `attachment.WSReadLimit`。默认每轮最多四个附件，转换后合计 4 MiB。视频只在浏览器提取三个时间点的画面，不发送原视频和声音。
+
+`attachment.Prepare` 可以从 DOCX、XLSX 和 PPTX 中提取文本。DOCX 会合并同一段中因样式而断开的文字。XLSX 按工作表顺序和单元格位置保留文字，支持共享字符串和内联字符串。PPTX 按演示顺序读取幻灯片。仅处理压缩包内受支持的文档部分，不访问外部引用，也不运行宏或计算公式。
 
 `mountChat` 与工作区公开相同的 `theme.get/set/onChange`；主题更新保留当前对话、连接和待确认卡，各实例独立处理系统明暗。`set(patch,{persist:false})` 禁止将改动写回远端主题；挂载时提供宿主 `theme` 配置的实例由宿主管理，不写本地或远端主题。订阅返回取消函数，销毁后不再通知。设置面板手动选择深浅模式时，会清除固定背景／正文配色以恢复自适应调色板，保留主色、字体和圆角；直接调用 `theme.set` 仍保留未指定字段。
 
@@ -583,7 +585,9 @@ GPT-6.1 Terra 的工具调用必须使用 `OpenAIAPI:"responses"`；SDK 在发�
 
 ### 可选后台执行与完成通知
 
-原生宿主可用 `assistant.NewBackgroundBackend(assistant.BackgroundConfig{Backend: existingBackend, Lifetime: serviceContext, Key: trustedKey, Retain: retainOwner, Observe: persistProgress})` 包装**原有**执行器，再传入 `WithChatBackend`。`Key` 必须绑定服务端认证用户、当前权限代次和整段对话号；不能接受客户端声称的 owner。`Retain` 保持宿主会话资源，返回释放函数。`Observe` 保存脱敏进度、最终状态和通知意图，正文仍复用原历史回调；接纳时即保存用户请求，不能等到回复结束才保存。
+原生宿主可用 `assistant.NewBackgroundBackend(assistant.BackgroundConfig{Backend: existingBackend, Lifetime: serviceContext, Key: trustedKey, Retain: retainOwner, Observe: persistProgress})` 包装**原有**执行器，再传入 `WithChatBackend`。`Key` 必须绑定服务端认证用户、当前权限代次和整段对话号；不能接受客户端声称的 owner。同一个 `Key` 只会同时创建一个执行器。不同 `Key` 可并发调用 `Retain` 和 `Backend.NewSession`，宿主需要同步对共享数据的访问。`Retain` 返回释放函数，资源由会话持有到回收或服务关闭。`Observe` 保存脱敏进度、最终状态和通知意图，正文仍复用原历史回调；接纳时即保存用户请求，不能等到回复结束才保存。
+
+每个会话的内存回放窗口默认 2 MiB，可通过 `MaxReplayBytes` 调整。连续正文增量合成快照，超过窗口会逐出旧记录。超出单帧限制的正文不会把残缺尾段当成完整回复。需要跨进程或长期保存的内容仍由宿主保存。
 
 后台能力会声明 `background_execution:true`：浏览器关闭/断线只解绑订阅；重新打开主动取新票据、接回原执行，**不重发用户消息或确认帧**。显式停止才取消原模型轮次，已被业务系统接纳的任务仍需按原编号核对。重连保留原签名域，未过期确认卡可以恢复；它不延长业务预览期限，也不允许自动批准。进度使用全局序号去重和全文快照，避免丢线前缀重复。 产品历史与回放正文去重时，仍在续办的轮次保留进度容器，只隐藏重复文字；只有已结束且没有工具记录的重复轮次才移除。 确认操作的开始/执行回执必须保留原卡的 `tool_call.id` 与 `confirmation_nonce`；前端据此跨轮次更新原卡，历史重开后不会再次显示已执行操作为待确认。不同 nonce 的操作互不影响，迟到的待确认事件不覆盖已受理或已完成回执。 即使同轮次复用操作编号，不同 nonce 的卡片也各自保留；跨轮次缺少 nonce 的回执不能更新旧签名卡。撤销失败只代表撤销请求失败，不是原操作的执行结果；真实执行回执会清理旧的撤销等待与错误提示。 本地授权过期独立显示为 `expired`，不能伪称服务端已取消或未执行；后续真实回执可纠正该显示。包含 `accepted` 回执的旧轮次摘要显示“操作请求已受理”，不把异步业务误报为结束。
 
@@ -709,4 +713,6 @@ SDK 注入 `authorization_request`、`authorization_execute`、`authorization_st
 
 ### 可选的后台任务面板
 
-`mountChat` 传入 `tasks: { title, list({cursor,signal}), control({id,version,action,signal}) }`。list 返回 `{items,cursor?}`，每项为 `{id,version,title,summary,done,total,actions,download?}`。根据服务端状态只提供允许的 pause、resume、cancel、retry。取消需再次确认，下载地址须同源。打开时定期刷新，权限切换会清空。宿主负责授权、版本冲突、作业执行和结果保留。面板从不重放控制请求。
+`mountChat` 传入 `tasks: { title, list({cursor,signal}), control({id,version,action,signal}) }`。list 返回 `{items,cursor?}`，每项为 `{id,version,title,summary,done,total,actions,download?}`。每页的 `id` 必须唯一，`id` 和 `version` 使用非空字符串或安全整数。缺少有效版本时只展示任务信息。只有宿主允许的 `pause`、`resume`、`cancel`、`retry` 才会显示。取消要再次确认，任务版本变化后原确认失效。下载地址须同源。
+
+面板打开且可见时定期刷新，权限切换会清空。读取失败可重试，翻页保留原请求的游标。控制请求没有收到明确结果时应先核对任务状态，面板不会自动重发。宿主负责授权、版本冲突、作业执行和结果保留。

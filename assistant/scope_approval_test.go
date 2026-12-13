@@ -221,7 +221,7 @@ func TestScopeAsyncRejectionRemainsError(t *testing.T) {
 	}
 	var result scopeResult
 	if json.Unmarshal([]byte(raw), &result) != nil || result.View.Status != ihtml.ChatToolError {
-		t.Fatal(fmt.Sprintf("asynchronous refusal reported as accepted: %s", raw))
+		t.Fatalf("asynchronous refusal reported as accepted: %s", raw)
 	}
 }
 

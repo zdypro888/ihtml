@@ -265,8 +265,17 @@ getMessages 返回至多 100 条、合计 512 KiB 的独立显示快照，不含
 示例源码展示真实 Engine 和桥接层的组合，生产必须更换开发鉴权、
 增加规范历史存储、权限校验、执行超时及审计。预览不声称完成任何真实业务操作。
 
-回归套件：`go test -race ./...`、`node --test web/*.test.js`、`go vet ./...`。
-前端测试首次运行先执行 `npm ci` 和 `npx playwright install chromium`。
+首次运行前端测试先执行 `npm ci` 和 `npx playwright install chromium webkit`。
+以下命令检查 Go 代码、两种浏览器和本地性能。基准统计静态资源处理器复用和带一个订阅者的后台消息发布开销，不含模型响应和网络传输。
+
+```sh
+go vet ./...
+go test -race ./...
+npm test
+IHTML_TEST_BROWSER=webkit npm test
+go test -run '^$' -bench 'Benchmark(BackgroundPublish|UIAssets)' -benchmem -count=3 . ./assistant
+```
+
 `agent/eino` 包保留原生工具多轮、Responses 回传/取消/预算测试；assistant 包验证
 队列、取消、投影、权限与生命周期；前端验证嵌入、隔离和异步扩展。
 
@@ -274,7 +283,9 @@ getMessages 返回至多 100 条、合计 512 KiB 的独立显示快照，不含
 
 宿主已有业务 Agent 时，可分别采用 `UIAssets()`、`ihtml.mountChat()` 与
 `agent/eino.NewChatModel()`，无需创建第二个 Agent，也无需开放工作区的 Item
-写接口。`UIAssets()` 仅提供 `/ihtml.js` 和 `/ihtml.css`，支持 ETag。
+写接口。`UIAssets()` 提供 `/ihtml.js`（已合并辅助库）、`/ihtml.css` 和
+`/ihtml-push-sw.js`。按请求协商 gzip，原始和压缩版本分别使用独立 ETag。
+跨实例复用的范围仅限 SDK 静态资源，页面和业务数据仍由各宿主负责。
 模型配置中的 `ReasoningSummary` 可选 `auto`、`concise`、`detailed`；不显示推理
 不等于删除下一轮所需的加密推理状态。Responses 原始输出仍仅保存在服务端。
 

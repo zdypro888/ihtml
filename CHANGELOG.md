@@ -5,6 +5,19 @@ the first tagged release, changes are recorded under **Unreleased**.
 
 ## Unreleased
 
+### Performance and reliability
+
+- Coalesce consecutive background deltas into bounded snapshots, retain
+  event order across reconnects and share in-flight startup by trusted key.
+- Reuse embedded assets and negotiate gzip with per-representation validators.
+- Batch stream paints while preserving host callbacks. Keep drafts and files
+  when a send fails before dispatch. Keep the composer usable on narrow screens.
+- Preserve focus on task refresh, bind cancellation to a task version and
+  retain the page cursor on a failed read. Never retry a mutation automatically.
+- Read Word runs, Excel cells and PowerPoint slides in document order within
+  the existing attachment limits. Release cancelled browser conversions.
+- Check both Chromium and WebKit in CI and use the minimum Go version in go.mod.
+
 ### Added
 - `ihtml.observeNotifications` shares host notification-status observation before chat mount, with cancellation, visibility refresh, coalesced requests and teardown; it never opens chat or marks notifications read.
 - Inline chat supports optional host-owned headers (`chatHeader: "none"`) and empty-conversation `starters` that scroll with messages and disappear after sending.

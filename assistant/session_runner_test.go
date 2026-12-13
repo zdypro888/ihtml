@@ -269,13 +269,19 @@ func TestSessionRunnerRejectsInvalidConfiguration(t *testing.T) {
 			t.Fatal("invalid config accepted")
 		}
 	}
-	if _, err := NewSessionRunner(nil, SessionRunnerConfig{Run: noop}); !errors.Is(err, ErrSessionRunnerInput) {
-		t.Fatal("nil context accepted")
-	}
 	cancelled, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := NewSessionRunner(cancelled, SessionRunnerConfig{Run: noop}); !errors.Is(err, context.Canceled) {
-		t.Fatal("cancelled connection accepted")
+	for _, test := range []struct {
+		name string
+		ctx  context.Context
+		want error
+	}{
+		{"nil", nil, ErrSessionRunnerInput},
+		{"cancelled", cancelled, context.Canceled},
+	} {
+		if _, err := NewSessionRunner(test.ctx, SessionRunnerConfig{Run: noop}); !errors.Is(err, test.want) {
+			t.Errorf("%s connection: got %v, want %v", test.name, err, test.want)
+		}
 	}
 }
 

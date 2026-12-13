@@ -2,9 +2,10 @@ package agent
 
 import (
 	"context"
-	"github.com/zdypro888/ihtml/progress"
 	"strings"
 	"testing"
+
+	"github.com/zdypro888/ihtml/progress"
 )
 
 func TestStatusReporterPreservesCancellationAndBounds(t *testing.T) {
@@ -15,7 +16,7 @@ func TestStatusReporterPreservesCancellationAndBounds(t *testing.T) {
 	if !ReportStatus(ctx, "  waiting for existing job  ") || len(messages) != 1 || messages[0] != "waiting for existing job" {
 		t.Fatal(messages)
 	}
-	if ReportStatus(ctx, "") || ReportStatus(ctx, strings.Repeat("x", 1025)) || ReportStatus(nil, "status") || ReportStatus(t.Context(), "status") {
+	if ReportStatus(ctx, "") || ReportStatus(ctx, strings.Repeat("x", 1025)) || ReportStatus(t.Context(), "status") {
 		t.Fatal("unavailable or oversized status accepted")
 	}
 	cancel()
@@ -35,8 +36,13 @@ func TestStatusReporterCallbackIsolation(t *testing.T) {
 	if ReportStatus(ctx, "progress") {
 		t.Fatal("panic not isolated")
 	}
-	if WithStatusReporter(nil, func(string) {}) != nil {
-		t.Fatal("missing context replaced with background")
+}
+
+// The host adapter refuses a missing context instead of inventing one.
+func TestStatusReporterMissingContext(t *testing.T) {
+	var missing context.Context
+	if ctx := WithStatusReporter(missing, func(string) { t.Error("unexpected callback") }); ctx != nil || ReportStatus(ctx, "status") {
+		t.Fatal("missing context accepted")
 	}
 }
 

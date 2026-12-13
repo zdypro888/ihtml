@@ -19,9 +19,9 @@ third-party integrations may rely on while the API approaches v1.
 
 ## Configuration and data
 
-- The minimum toolchain is Go 1.26.9. The optional native Responses adapter
-  uses the official OpenAI SDK v3, which requires Go 1.26. Core Handler builds
-  remain Eino-free; Go modules still resolve the module's minimum toolchain.
+- The minimum toolchain is Go 1.27.4 as declared in `go.mod`. CI checks the
+  declared version and stable Go. The optional native Responses adapter uses
+  the official OpenAI SDK v3. Core Handler builds remain Eino-free.
 - `agent/eino.Config` is a programmatic runtime contract, not the strict
   `chat/config` JSON schema. Hosts resolve credentials explicitly. Its default
   transport refuses redirects; an injected HTTPClient owns transport safety.

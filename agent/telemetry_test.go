@@ -44,13 +44,13 @@ func TestRuntimeUsesStandardSpansWithoutPayload(t *testing.T) {
 			}
 		}
 		for _, a := range span.Attributes() {
-			if strings.Contains(a.Value.Emit(), "private-") {
+			if strings.Contains(a.Value.String(), "private-") {
 				t.Fatal("payload in trace")
 			}
 		}
 		for _, e := range span.Events() {
 			for _, a := range e.Attributes {
-				if strings.Contains(a.Value.Emit(), "private-") {
+				if strings.Contains(a.Value.String(), "private-") {
 					t.Fatal("payload in event")
 				}
 			}
