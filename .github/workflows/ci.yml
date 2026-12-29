@@ -10,7 +10,20 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:17.12-alpine
+        env:
+          POSTGRES_DB: ihtml_test
+          POSTGRES_PASSWORD: fixture
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     strategy:
       matrix:
         # Follow the module minimum automatically and exercise both renderers.
@@ -20,21 +33,20 @@ jobs:
           - go: stable
             browser: webkit
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: ${{ matrix.go }}
           go-version-file: ${{ matrix.versionFile }}
           cache: true
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 26
       - name: Check formatting
         run: test -z "$(gofmt -l .)"
       - name: Check embedded JavaScript syntax
         run: |
-          node --check web/ihtml.js
-          node --check web/ihtml-lib.js
+          for file in web/*.js; do node --check "$file"; done
       - name: Install JavaScript test dependencies
         run: npm ci
       - name: Install ${{ matrix.browser }} for browser tests
@@ -42,11 +54,30 @@ jobs:
       - name: Test embedded JavaScript helpers
         env:
           IHTML_TEST_BROWSER: ${{ matrix.browser }}
-        run: npm test
+        run: node --test --test-timeout=60000 web/*.test.js
       - name: Vet
         run: go vet ./...
-      - name: Test with race detector
-        run: go test -race ./...
+      - name: Start a single-node MongoDB replica for transaction tests
+        run: |
+          docker run -d --name ihtml-replica -p 127.0.0.1:27017:27017 mongo:8 mongod --replSet trial --bind_ip_all
+          primary() { docker exec ihtml-replica mongosh --quiet --eval "$1" | grep -qx 1; }
+          for i in {1..40}; do
+            if primary 'db.runCommand({ping:1}).ok'; then break; fi
+            sleep 1
+          done
+          primary 'rs.initiate({_id:"trial",members:[{_id:0,host:"127.0.0.1:27017"}]}).ok'
+          for i in {1..40}; do
+            if primary 'Number(db.hello().isWritablePrimary)'; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - name: Test with race detector and real databases
+        env:
+          IHTML_TEST_PG_DSN: postgres://postgres:fixture@127.0.0.1:5432/ihtml_test?sslmode=disable
+          IHTML_TEST_POSTGRES_DSN: postgres://postgres:fixture@127.0.0.1:5432/ihtml_test?sslmode=disable
+          ICLOUDER_TEST_MONGODB: mongodb://127.0.0.1:27017/?replicaSet=trial&directConnection=true
+          IHTML_TEST_MONGODB_REPLICA: mongodb://127.0.0.1:27017/?replicaSet=trial&directConnection=true
+        run: go test -race -count=1 ./...
       - name: Build
         run: go build ./...
 
@@ -54,8 +85,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true

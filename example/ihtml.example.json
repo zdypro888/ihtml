@@ -5,7 +5,7 @@
     "data_dir": "../uidata"
   },
   "ai": {
-    "schema_version": 2,
+    "schema_version": 3,
     "enabled": true,
     "provider": "claude",
     "base_url": "https://open.bigmodel.cn/api/anthropic",

@@ -1,9 +1,30 @@
 # Changelog
 
-This project follows Semantic Versioning once release tags are published. Until
-the first tagged release, changes are recorded under **Unreleased**.
+The Go module and web runtime share the same release version.
 
 ## Unreleased
+
+## 0.7.0 — 2026-12-29
+
+This is the first tagged release, following the 0.6.0 web runtime.
+
+### Upgrade notes
+
+- Use `go get github.com/zdypro888/ihtml@v0.7.0`. The module requires Go 1.27.4.
+- Drain pending engine approvals before upgrading. The private session scope
+  now includes the provider, endpoint, protocol, model and any selected
+  experience revisions. The host keeps ownership of the user-visible transcript.
+- AI config v3 adds `openai_api` and `reasoning_effort`. Readers for v1 and v2
+  remain available. Both native agent and standalone chat share `modelcap`.
+- Use `ihtml-chat.js` and `ihtml-chat.css` for chat, adding the corresponding
+  `ihtml-workspace` files on demand. Existing full bundle paths still work.
+- Add interactive, read-only data views in finalized answers, review links in
+  background jobs, version-checked dispatch controls and on-demand loading of
+  reviewed procedures. See `docs/ai-integration.md`.
+- Separate the request-building context from the connection lifetime. Fix
+  premature cancellation of standalone turns and mixed-model history.
+- Update jsonpointer, MongoDB v2 and x/sys. Exercise PostgreSQL and MongoDB
+  transaction tests in both CI lanes.
 
 ### Performance and reliability
 
