@@ -19,7 +19,7 @@ third-party integrations may rely on while the API approaches v1.
 
 ## Configuration and data
 
-- The minimum toolchain is Go 1.27.4 as declared in `go.mod`. CI checks the
+- The minimum toolchain is Go 1.27.5 as declared in `go.mod`. CI checks the
   declared version and stable Go. The optional native Responses adapter uses
   the official OpenAI SDK v3. Core Handler builds remain Eino-free.
 - `agent/eino.Config` is a programmatic runtime contract, not the strict

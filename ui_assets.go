@@ -11,6 +11,10 @@ import (
 	"time"
 )
 
+// UIVersion identifies this set of full and incremental assets. Hosts can
+// include it in their own module hash and in the asset query string.
+const UIVersion = "0.7.0"
+
 // UIAssets serves only the trusted SDK scripts and styles. Hosts embedding
 // mountChat can reuse the UI without installing a workspace or its write APIs.
 // Mount behind the host's own authentication if desired.

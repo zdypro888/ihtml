@@ -184,6 +184,9 @@ func TestChatAssetsExcludeEditorsAndSupportIncrementalWorkspace(t *testing.T) {
 			}
 		}
 	}
+	if !strings.Contains(fetch("/ihtml-chat.js", "identity"), "version: '"+UIVersion+"'") {
+		t.Fatal("UIVersion must match the version exposed by the runtime")
+	}
 	for _, needle := range []string{"const templateStudio =", "const itemEditor =", "new EventSource(", "function activateScripts("} {
 		if strings.Contains(fetch("/ihtml-chat.js", "identity"), needle) {
 			t.Errorf("workspace in chat: %s", needle)

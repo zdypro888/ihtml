@@ -857,7 +857,19 @@ test('stream follows rendered growth, pauses for readers and resumes explicitly 
   assert.equal(await page.locator('#a .ihtml-chat-latest').isVisible(), false, 'tiny scroll stays quiet');
   await log.hover(); await page.mouse.wheel(0, -600);
   await page.locator('#a .ihtml-chat-latest').waitFor({ state: 'visible' });
-  const before = await log.evaluate(node => node.scrollTop);
+  // WebKit continues an inertial wheel scroll after the latest button appears.
+  // Measure a stationary reading position, then require the streamed update
+  // to leave that position intact.
+  const before = await log.evaluate(async node => {
+    let top = node.scrollTop, stable = 0;
+    while (stable < 5) {
+      await new Promise(requestAnimationFrame);
+      stable = node.scrollTop === top ? stable + 1 : 0;
+      top = node.scrollTop;
+    }
+    return top;
+  });
+  assert.ok(await log.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop > 48));
   await page.evaluate(() => sockets[0].emit({ type: 'assistant_delta', run_id: 'scroll-run', seq: 4, delta: '阅读期间新增。\n\n'.repeat(20) }));
   await page.waitForFunction(() => a.root.textContent.includes('阅读期间新增'));
   assert.ok(Math.abs(await log.evaluate(node => node.scrollTop) - before) < 2, 'upward reading is not pulled to bottom');
@@ -3253,6 +3265,7 @@ test('a chat-only host can add the workspace without remounting the chat or repl
     window.b = ihtml.mount('#b', {safe:true, chatEntry:false});
     await b.ready();
   });
+  assert.equal(await page.evaluate(() => b.createView({v:1,title:'Team',columns:['Name'],rows:[['A']]}).textContent.includes('Team')), true);
   assert.equal(await page.locator('#a textarea').inputValue(), '仍在编辑');
   assert.deepEqual(await page.evaluate(() => [ihtml === firstSDK, ihtml.instances().length, sid === a.chat.sessionId, !!b.layout, !!b.templates, a.chat.getMessages()[0].content]),
     [true, 2, true, true, true, 'Saved answer']);

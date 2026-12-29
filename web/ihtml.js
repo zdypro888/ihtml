@@ -5267,6 +5267,7 @@
       http, kv, bus, theme, ui, env, errors,
       fmt: lib.fmt,
       util: lib.util,
+      createView: (spec, options) => globalAPI.createView(spec, {locale:opts.locale, strings:opts.strings, ...options}),
       ...workspace?.features,
       chat: {
         draft: (text) => {

@@ -10,7 +10,7 @@ This is the first tagged release, following the 0.6.0 web runtime.
 
 ### Upgrade notes
 
-- Use `go get github.com/zdypro888/ihtml@v0.7.0`. The module requires Go 1.27.4.
+- Use `go get github.com/zdypro888/ihtml@v0.7.0`. The module requires Go 1.27.5.
 - Drain pending engine approvals before upgrading. The private session scope
   now includes the provider, endpoint, protocol, model and any selected
   experience revisions. The host keeps ownership of the user-visible transcript.
