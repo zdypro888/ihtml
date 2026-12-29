@@ -1457,3 +1457,58 @@ html.ihtml-standalone.ihtml-embed .ihtml-root { min-height: 0; }
 @media (pointer: coarse) {
   .ihtml-chat-extras :is(button, a) { min-height: 44px; }
 }
+
+/* Chat and workspace data views use the host's palette, even in narrow columns. */
+.ihtml-view {
+  container: iv / inline-size;
+  display: grid; gap: 10px; min-width: 0; max-width: 100%;
+  padding: 14px; border: 1px solid var(--ui-border); border-radius: 12px;
+  color: var(--ui-text); background: var(--ui-surface);
+  line-height: 1.45; font-size: 14px; font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.ihtml-view [hidden] { display: none !important; }
+.ihtml-view :is(.iv-head, .iv-tools, .iv-footer) { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.ihtml-view .iv-head { justify-content: space-between; font-size: 15px; }
+.ihtml-view :is(.iv-hint, .iv-footer, .iv-empty, .iv-measure, .iv-stats span) { font-size: 12px; color: var(--ui-text-muted); }
+.ihtml-view .iv-stats { display: flex; flex-wrap: wrap; padding: 10px; gap: 12px; border-radius: 8px; background: var(--ui-surface-muted); }
+.ihtml-view .iv-stats div { display: grid; min-width: 0; flex: 1 1 80px; gap: 4px; }
+.ihtml-view .iv-stats strong { font-size: 17px; }
+.ihtml-view :is(button, input, select) {
+  min-width: 0; max-width: 100%; min-height: 36px; border-radius: 8px; padding: 5px 10px;
+  border: 1px solid var(--ui-control-border); background: var(--ui-surface); color: inherit;
+  font: inherit; font-size: 13px;
+}
+.ihtml-view button { cursor: pointer; }
+.ihtml-view button:disabled { opacity: .6; cursor: default; }
+.ihtml-view button:not(:disabled):hover { background-color: var(--ui-surface-hover); }
+.ihtml-view button[aria-pressed=true] { background: var(--ui-primary-soft); border-color: var(--ui-primary); color: var(--ui-primary-text); font-weight: 650; }
+.ihtml-view input { flex: 1 1 120px; width: 0; }
+.ihtml-view :focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 1px; }
+.ihtml-view .iv-body { min-width: 0; }
+.ihtml-view .iv-scroll { max-width: 100%; overflow: auto; overscroll-behavior-inline: contain; }
+.ihtml-view .iv-scroll table { width: 100%; border-collapse: collapse; text-align: start; margin: 0; table-layout: auto; }
+.ihtml-view .iv-scroll :is(td, th) { padding: 7px 8px; max-width: 26ch; min-width: 6ch; vertical-align: middle; text-align: start; border: 0; border-bottom: 1px solid var(--ui-border); }
+.ihtml-view .iv-scroll th { color: var(--ui-text-muted); background: var(--ui-surface-muted); padding-block: 0; }
+.ihtml-view .iv-scroll th button { border: none; width: 100%; padding-inline: 0; text-align: start; font-weight: 600; background: transparent; white-space: nowrap; }
+.ihtml-view th button::after { content: ' ↕'; opacity: .6; }
+.ihtml-view th[aria-sort=ascending] button::after { content: ' ↑'; opacity: 1; }
+.ihtml-view th[aria-sort=descending] button::after { content: ' ↓'; opacity: 1; }
+.ihtml-view .iv-scroll td.iv-number { text-align: end; }
+.ihtml-view .iv-bars { display: grid; gap: 10px; padding-block: 5px; }
+.ihtml-view .iv-bar { display: grid; align-items: center; grid-template-columns: minmax(0, 1fr) minmax(0, 2.5fr) minmax(0, .85fr); gap: 9px; font-size: 13px; }
+.ihtml-view .iv-bar b { text-align: end; }
+.ihtml-view .iv-track { position: relative; height: 10px; border-radius: 3px; background: var(--ui-surface-muted); }
+.ihtml-view .iv-track span { position: absolute; height: 100%; border-radius: 3px; background: var(--ui-primary); }
+.ihtml-view .iv-track span.negative { background: var(--ui-warn); }
+.ihtml-view .iv-track i { position: absolute; top: -2px; bottom: -2px; width: 1px; background: var(--ui-control-border); }
+.ihtml-view .iv-footer span { margin-inline-end: auto; }
+@container iv (max-width: 440px) {
+  .ihtml-view .iv-tools input { flex: 1 1 100%; }
+  .ihtml-view .iv-tools select { flex: 1 1 88px; }
+  .ihtml-view :is(button, input, select) { min-height: 42px; font-size: 14px; padding-inline: 7px; }
+  .ihtml-view input { font-size: 16px; }
+  .ihtml-view .iv-bar { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 4px; }
+  .ihtml-view .iv-track { grid-area: 2 / 1 / 3 / -1; }
+  .ihtml-view .iv-footer span { flex-basis: 100%; }
+}

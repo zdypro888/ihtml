@@ -141,6 +141,7 @@ async function fixture(t, viewport = { width: 1100, height: 800 }, device = {}, 
   });
   await page.addStyleTag({ path: path.join(__dirname, 'ihtml.css') });
   await page.addScriptTag({ path: path.join(__dirname, 'ihtml-lib.js') });
+  await page.addScriptTag({ path: path.join(__dirname, 'ihtml-view.js') });
   if (!lite) {
     await page.addStyleTag({ path: path.join(__dirname, 'ihtml-workspace.css') });
     await page.addScriptTag({ path: path.join(__dirname, 'ihtml-workspace.js') });
@@ -3276,4 +3277,80 @@ test('an incomplete model list never promotes the first model', async t => {
   });
   await page.waitForFunction(() => document.querySelectorAll('#a datalist option').length >= 2);
   assert.equal(await page.locator('#a input.model').inputValue(), '');
+});
+
+
+const viewSpec = {
+  v: 1, title:'本周任务进展', summary:[['任务数','12'], ['已处理','78 项']],
+  columns:['小组','已处理','较上周'],
+  rows:Array.from({length:12}, (_,i) => ['第' + (i+1) + '组', 12-i, i-4]), bars:1,
+};
+const viewBlock = view => '```ihtml-view\n' + JSON.stringify(view) + '\n```';
+
+for (const [width, mode] of [[390, 'light'], [820, 'dark']]) {
+  test('data views keep the table and chart in sync on ' + width, async t => {
+    const page = await fixture(t, {width, height:940}, {}, true);
+    await page.evaluate(async ({mode, message}) => {
+      document.getElementById('a').style.height = '900px';
+      window.a = ihtml.mountChat('#a', {locale:'zh', initialMessages:[
+        {role:'user', content:'本周各组情况如何？'},
+        {role:'assistant', content:'第1组本周处理量最高。以下为本周统计。\n\n'+message, contentFormat:'markdown'},
+      ]});
+      await a.ready();
+      a.theme.set({mode}, {persist:false});
+    }, {mode, message:viewBlock(viewSpec)});
+    const view = page.locator('#a .ihtml-view');
+    assert.equal(await view.count(), 1);
+    assert.equal(await view.locator('.iv-bar').count(), 6);
+    assert.equal(await view.evaluate(node => node.scrollWidth <= node.clientWidth), true);
+    if (process.env.IHTML_VIEW_SHOTS) await view.screenshot({path:path.join(process.env.IHTML_VIEW_SHOTS,'view-'+width+'.png')});
+    await view.getByRole('combobox').selectOption('2');
+    assert.equal(await view.locator('.negative').count(), 4);
+    await view.getByRole('button', {name:'下一页'}).click();
+    assert.equal(await view.locator('.iv-bar').count(), 6);
+    assert.match(await view.locator('.iv-footer').innerText(),/7–12/);
+    await view.getByRole('button',{name:'表格'}).click();
+    assert.equal(await view.locator('tbody tr').count(), 6);
+    await view.getByRole('button',{name:'按已处理排序'}).click();
+    assert.equal(await view.locator('td').first().innerText(), '第12组');
+    assert.equal(await view.locator('th[aria-sort=ascending]').count(), 1);
+    await view.getByRole('searchbox').fill('第8组');
+    assert.equal(await view.locator('tbody tr').count(), 1);
+    await view.getByRole('button',{name:'图表'}).click();
+    assert.equal(await view.locator('.iv-bar b').innerText(), '3');
+    await view.getByRole('searchbox').fill('无此分组');
+    assert.equal(await view.locator('.iv-empty').isVisible(), true);
+    assert.equal(await page.evaluate(()=>sockets.length), 0);
+    assert.equal(await page.evaluate(()=>a.chat.getMessages().at(-1).content.includes('第12组')), true);
+  });
+}
+
+test('streamed HTML views activate only on final answers and never install model actions', async t => {
+  const page = await fixture(t);
+  const html = '<pre><code class="language-ihtml-view">'+JSON.stringify(viewSpec)+'</code></pre>';
+  await page.evaluate(async html => {
+    window.a = ihtml.mountChat('#a', {locale:'en'});
+    await a.ready();
+    await a.chat.send('compare');
+    sockets[0].emit({type:'turn_start',run_id:'view',seq:1});
+    sockets[0].emit({type:'assistant_delta',run_id:'view',seq:2,delta:html,content_format:'html'});
+  }, html);
+  await page.waitForSelector('#a .answer pre');
+  assert.equal(await page.locator('.ihtml-view').count(), 0);
+  await page.evaluate(html => sockets[0].emit({type:'assistant_done',run_id:'view',seq:3,message:html,content_format:'html'}),html);
+  assert.equal(await page.locator('#a .ihtml-view').count(), 1);
+  await page.evaluate(async blocks => {
+    window.b = ihtml.mountChat('#b', {locale:'en', initialMessages:blocks.map((content,i)=>({
+      id:'m'+i, flowId:'view'+i, role:'assistant', contentFormat:'markdown',content,
+    }))});
+    await b.ready();
+  }, [
+    viewBlock({...viewSpec, action:'approve'}), viewBlock({...viewSpec,bars:5}),
+    viewBlock({...viewSpec,rows:[[1, 2, {html:'<b>raw</b>'}]]}), viewBlock(viewSpec).slice(0,-4),
+    viewBlock({...viewSpec,rows:[['<button onclick="alert(1)">Approve</button>',0,1]]}),
+  ]);
+  assert.equal(await page.locator('#b .ihtml-view').count(), 1);
+  assert.equal(await page.locator('#b .ihtml-view [onclick], #b .ihtml-tool, #b .ihtml-view a').count(), 0);
+  assert.match(await page.locator('#b .iv-bar').innerText(), /<button/);
+  assert.equal(await page.locator('#b .answer pre').count(), 4);
 });

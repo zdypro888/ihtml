@@ -6,6 +6,7 @@ const assert = require('node:assert/strict');
 global.window = {};
 require('./ihtml-lib.js');
 require('./ihtml-workspace.js');
+require('./ihtml-view.js');
 
 const { fmt, util, makeT, template, chatAgent, chatTrace, chatContent, itemLayout, runtime } = global.window.__ihtmlLib;
 
@@ -1307,4 +1308,18 @@ test('source timestamps use compact age, including future clocks and previous we
     const at = now - age * 1000;
     assert.equal(fmt.progressAge(at, zh, now), '更新于 ' + fmt.date(at));
   }
+});
+
+test('view v1 rejects malformed, oversized and executable descriptors', () => {
+  const parse = window.__ihtmlLib.dataView.parse;
+  const base = {v:1, title:'Total', columns:['group','n'], rows:[['a',0],['b',-12]], bars:1};
+  assert.deepEqual(parse(JSON.stringify(base)), base);
+  for (const patch of [
+    {v:2}, {title:''}, {columns:['a',' a']}, {columns:[1,2]}, {summary:[['a']]},
+    {columns:Array(9).fill('c')}, {rows:[]}, {rows:[[1]]}, {bars:-1}, {bars:true},
+    {rows:[['x',null]]}, {rows:[['a',2**53]]}, {rows:[['x',{href:'example'}]]},
+    {rows:Array(161).fill(['ok',1])}, {rows:Array(160).fill(['数'.repeat(100),1])},
+    {actions:['approve']}, {script:'alert(1)'}, {url:'https://example.test/'},
+  ]) assert.equal(parse(JSON.stringify({...base, ...patch})), null);
+  assert.equal(parse('{not-json'), null);
 });

@@ -727,6 +727,25 @@ SDK 注入 `authorization_request`、`authorization_execute`、`authorization_st
 
 授权续办区分“授权已生效”和“业务已执行”：有效授权内的剩余操作继续沿原 id 调用执行原语，只有范围或固定参数变化才重新确认。同主体、会话和执行代次的精确等价提案复用原记录，目标顺序和参数中的目标示例不影响匹配，其他字段与权限不变。会话内的提案检查/创建串行化，实际业务编排与并发仍由 AI 决定。授权查询保留结构化公开状态与目标分页，不能将授权 active 解释为目标已完成。
 
+### 聊天和工作台里的只读报表
+
+用 `view.Table` 把已授权的结果投影成一份快照。示例可直接用于 Markdown 回答。
+
+```go
+report := view.Table{
+    Title: "本周进展", Summary: [][2]string{{"小组", "2"}},
+    Columns: []string{"分组", "完成数", "较上周"},
+    Rows: [][]any{{"甲组", 4, -1}, {"乙组", 7, 3}},
+    Bars: 1,
+}
+body, err := report.Markdown() // HTML 消息使用 report.HTML()
+```
+
+宿主可以把 `view.MarkdownPrompt` 或 `view.HTMLPrompt` 加在支持此格式的渠道提示中。只在最终答复和历史消息激活，正文保留可读结论。模型也可直接输出顶层 `ihtml-view` 围栏。工作台 Item 使用
+`container.append(ihtml.createView({v:1, title:'一周统计', columns:['星期','数量'], rows:[['周一',6]], bars:1}, {locale:'zh'}))` 即可使用同一渲染器。
+
+`bars` 为数值列下标，0 表示默认表格。第一列用作标签。筛选、排序、切换指标、翻页全部在本地进行，柱图使用所有行的共同零基准。每条消息最多两个视图，每个最多 24 KiB、8 列、160 行和三个摘要字段。超限、格式不符、含额外字段的数据沿用代码块显示。任何报表都无法签发审批、发请求或执行工具。需要操作时，宿主仍通过原来的确认卡、实时授权及回执处理。
+
 ### 可选的后台任务面板
 
 `mountChat` 传入 `tasks: { title, list({cursor,signal}), control({id,version,action,signal}) }`。list 返回 `{items,cursor?}`，每项为 `{id,version,title,summary,done,total,actions,download?}`。每页的 `id` 必须唯一，`id` 和 `version` 使用非空字符串或安全整数。缺少有效版本时只展示任务信息。只有宿主允许的 `pause`、`resume`、`cancel`、`retry` 才会显示。取消要再次确认，任务版本变化后原确认失效。下载地址须同源。

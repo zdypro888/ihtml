@@ -1210,12 +1210,13 @@
         if (label) link.setAttribute('aria-label', clip(label + ' · ' + T('opens_new_window'), 240));
       }
     }
-    function sanitizeAssistantHTML(html, forceTruncated) {
+    function sanitizeAssistantHTML(html, forceTruncated, final) {
       // Parsing inside template.content is inert and cannot start image/iframe
       // fetches. DOMParser's detached HTML document is script-inert but may
       // still fetch subresources before the DROP list gets a chance to run.
       const template = doc.createElement('template');
       template.innerHTML = String(html || '');
+      const views = [];
       const state = { nodes: 0, truncated: !!forceTruncated };
       function walk(source, target, depth, blockedByInteractiveAncestor) {
         if (depth > MAX_ASSISTANT_DEPTH) { state.truncated = true; return; }
@@ -1232,6 +1233,17 @@
           if (!ASSISTANT_TAGS.has(tag)) { walk(child, target, depth + 1, blockedByInteractiveAncestor); continue; }
           const node = doc.createElement(tag.toLowerCase());
           const blockStyle = blockedByInteractiveAncestor || tag === 'A' || tag === 'SUMMARY';
+          // Only complete top-level, text-only code blocks may opt in.
+          // Keep the ordinary inert fallback until sanitization is complete.
+          if (final && !forceTruncated && !depth && tag === 'PRE' && views.length < 2 &&
+              child.childNodes.length === 1 && lib.dataView) {
+            const code = child.firstChild;
+            if (code.nodeName === 'CODE' && !code.childElementCount &&
+                code.getAttribute('class') === 'language-ihtml-view') {
+              const data = lib.dataView.parse(code.textContent);
+              if (data) views.push({node, data});
+            }
+          }
           copyAssistantAttributes(child, node, tag, !blockStyle);
           target.appendChild(node);
           state.nodes++;
@@ -1242,6 +1254,11 @@
       const fragment = doc.createDocumentFragment();
       walk(template.content, fragment, 0, false);
       postprocessAssistantFragment(fragment);
+      if (!state.truncated) {
+        for (const {node, data} of views) {
+          node.replaceWith(lib.dataView.create(data, T, opts.locale));
+        }
+      }
       if (state.truncated) appendAssistantTruncation(fragment);
       return fragment;
     }
@@ -1285,7 +1302,7 @@
       const text = pretty(redactTechnical(value));
       return text.length > max ? text.slice(0, max) + '\n…' : text;
     }
-    function renderAssistant(text, contentFormat, answer, truncated) {
+    function renderAssistant(text, contentFormat, answer, truncated, final = false) {
       const resolved = chatContentCore.resolveFormat(contentFormat, text);
       if (answer) answer.dataset.contentFormat = resolved;
       if (resolved === 'text') {
@@ -1295,7 +1312,7 @@
         return fragment;
       }
       const html = resolved === 'html' ? String(text || '') : chatContentCore.markdownToHTML(text);
-      return sanitizeAssistantHTML(html, truncated);
+      return sanitizeAssistantHTML(html, truncated, final);
     }
 
     function assistantNodePath(root, node) {
@@ -2309,7 +2326,7 @@
             if(flow){if(message.flowId||!t.flowID)t.flowID=flow;if(message.flowId)t.canonicalFlow=true;this.turnsByFlow.set(flow,t)}
             this.archiveAnswer(t);t.answerVersion=message.id||message.runId;t.answerAt=message.createdAt||'';t.answerFinal=true;if(message.runId){this.completedHistoryRuns.add(message.runId);this.turnsByRun.set(message.runId,t)}
             card=t.card;t.text=message.content;t.contentFormat=message.contentFormat||'auto';
-            t.answer.style.display='';t.answer.hidden=false;t.answer.replaceChildren(renderAssistant(t.text,t.contentFormat,t.answer,false));
+            t.answer.style.display='';t.answer.hidden=false;t.answer.replaceChildren(renderAssistant(t.text,t.contentFormat,t.answer,false,true));
             this.updateProcess(t);historyTurn=null;
           }
           card._displayMessage={role:message.role,content:message.content,contentFormat:message.contentFormat};
@@ -4897,7 +4914,7 @@
           t.answer.hidden = false;
           t.card.querySelector(':scope > .author').hidden = false;
           t.answer.style.display = '';
-          replaceAssistantPreservingView(t.answer, renderAssistant(t.text, t.contentFormat, t.answer, t.textTruncated));
+          replaceAssistantPreservingView(t.answer, renderAssistant(t.text, t.contentFormat, t.answer, t.textTruncated, true));
         } else {
           t.card.querySelector(':scope > .author').hidden = true;
           t.answer.replaceChildren();
@@ -5513,7 +5530,7 @@
       },
     };
   }
-  const compatibilityReservedKeys = new Set(['version', 'mounted', 'instances', 'mount', 'mountChat', 'workspaceReady', 'chatAttachments', 'observeNotifications', '__primary']);
+  const compatibilityReservedKeys = new Set(['version', 'mounted', 'instances', 'mount', 'mountChat', 'createView', 'workspaceReady', 'chatAttachments', 'observeNotifications', '__primary']);
   const globalAPI = {
     version: '0.7.0',
     mounted: false,
@@ -5522,6 +5539,11 @@
     observeNotifications,
     chatAttachments,
     instances: () => Array.from(liveInstances),
+    createView(spec, {locale = navigator.language, strings} = {}) {
+      const data = lib.dataView?.parse(JSON.stringify(spec));
+      if (!data) throw new TypeError('ihtml.createView: invalid or oversized view');
+      return lib.dataView.create(data, lib.makeT(locale, strings), locale);
+    },
     mountChat(hostEl, options = {}) {
       return globalAPI.mount(hostEl, options, chatOnlyOption);
     },

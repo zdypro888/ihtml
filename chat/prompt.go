@@ -8,6 +8,7 @@ import (
 	"unicode"
 
 	"github.com/zdypro888/ihtml"
+	"github.com/zdypro888/ihtml/view"
 )
 
 const deepModePrompt = `
@@ -47,6 +48,7 @@ func buildSystemPrompt(cfg Config, clientCtx ihtml.ChatClientContext, apis []iht
 	// Keep the wire-format instruction last. Business persona prompts may change
 	// tone or domain behavior, but must not accidentally make a declared HTML
 	// answer contain Markdown that clients would interpret differently.
+	b.WriteString("\n" + view.HTMLPrompt)
 	b.WriteString(responseContractPrompt)
 	return b.String()
 }

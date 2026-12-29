@@ -6,6 +6,8 @@
   /* ---------- i18n: 内核 chrome 文案(zh/en, 宿主可经 mount strings 覆写) ---------- */
   const I18N = {
     zh: {
+      view_table: '表格', view_chart: '图表', view_measure: '比较指标', view_sort: '按{name}排序',
+      view_snapshot: '数据快照', view_search: '筛选数据', view_count: '显示 {n} / {total} 行', view_empty: '没有匹配的数据',
       progress_minutes: '{n} 分钟前更新', progress_hours: '{n} 小时前更新', progress_days: '{n} 天前更新', progress_timestamp: '更新于 {time}',
       progress_updated: '{n}秒前更新', progress_updated_now: '刚收到回执', progress_retry: '可重试时间：{time}', progress_state_queued: '排队中', progress_state_waiting: '等待外部结果', progress_state_cooldown: '冷却等待', notifications_delete: '删除通知', notifications_clear: '清空通知', notifications_seen_error: '通知已显示，已读状态暂未同步。', history_title: '历史对话', history_back: '返回对话', history_loading: '正在读取…', chat_history_empty: '暂无历史对话', history_more: '更早的对话', history_retry: '重新加载', history_delete: '删除对话', history_error: '历史操作未完成，请重新核对记录。', history_unknown: '删除结果未确认，请到原记录核对，勿重复提交。',
       chat_entry: 'AI 助手', notifications_push_enable:'开启系统推送', notifications_push_disable:'关闭系统推送', notifications_push_unsupported:'此浏览器暂不支持系统推送；iPhone 请从主屏幕打开应用。', notifications_push_error:'系统推送尚未设置成功，请检查通知权限后重试。', chat_title: 'AI 助手', send: '发送', stop: '停止',
@@ -135,6 +137,8 @@
       template_unassigned: '未放置内容', template_unassigned_empty: '没有未放置内容',
     },
     en: {
+      view_table: 'Table', view_chart: 'Chart', view_measure: 'Measure', view_sort: 'Sort by {name}',
+      view_snapshot: 'Snapshot', view_search: 'Filter rows', view_count: '{n} of {total} rows', view_empty: 'No matching rows',
       progress_minutes: 'Updated {n}m ago', progress_hours: 'Updated {n}h ago', progress_days: 'Updated {n}d ago', progress_timestamp: 'Updated {time}',
       progress_updated: 'Updated {n}s ago', progress_updated_now: 'Receipt just received', progress_retry: 'Retry time: {time}', progress_state_queued: 'Queued', progress_state_waiting: 'Waiting for external result', progress_state_cooldown: 'Cooling down', notifications_delete: 'Delete notification', notifications_clear: 'Clear notifications', notifications_seen_error: 'Notifications are shown; read status has not synced yet.', history_title: 'History', history_back: 'Back to chat', history_loading: 'Loading…', chat_history_empty: 'No saved conversations', history_more: 'Earlier conversations', history_retry: 'Reload', history_delete: 'Delete conversation', history_error: 'History request did not complete. Check the original record.', history_unknown: 'Deletion is unconfirmed. Check the original record; do not resubmit.',
       chat_entry: 'AI assistant', notifications_push_enable:'Enable system notifications', notifications_push_disable:'Disable system notifications', notifications_push_unsupported:'System notifications unavailable; on iPhone use the installed Home Screen app.', notifications_push_error:'Push setup failed. Check notification permission and retry.', chat_title: 'AI assistant', send: 'Send', stop: 'Stop',
@@ -583,8 +587,9 @@
           index++;
           const closing = new RegExp('^ {0,3}' + (marker[0] === '`' ? '`' : '~') + '{' + marker.length + ',}\\s*$');
           while (index < lines.length && !closing.test(lines[index])) body.push(lines[index++]);
-          if (index < lines.length) index++;
-          output.push('<pre><code' + (language ? ' class="language-' + language + '"' : '') + '>' + escapeHTML(body.join('\n')) + '</code></pre>');
+          const complete = index < lines.length;
+          if (complete) index++;
+          output.push('<pre><code' + (language && (language !== 'ihtml-view' || complete) ? ' class="language-' + language + '"' : '') + '>' + escapeHTML(body.join('\n')) + '</code></pre>');
           continue;
         }
 
