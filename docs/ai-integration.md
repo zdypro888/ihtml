@@ -433,3 +433,26 @@ AVPO 可继续使用原生操作记录与强认证删除；iClouder 可继续使
 可选 `starters: ['如何开始？', '检查当前状态']`，最多四条、每条最多 160 字符。SDK 将示例放在可滚动消息区，仅空对话显示；首条消息提交后移除，恢复已有历史时不显示，新对话重新显示。按钮与普通发送共用同一条发送流程。
 
 `view.chat.sessionId` 是当前 SDK 连接的稳定 `csid`（非授权凭据）：连续追问/重连沿用，新对话更新。宿主可提交给原生历史列表接口，按服务端授权后的映射标记当前对话；不得用此值代替所有权校验。
+
+## 按版本复用经验
+
+`experience.Procedure` 是结构化的触发条件、摘要、步骤和限制，`SchemaVersion` 只描述 JSON 格式。每次发布由宿主分配独立的 `Revision`。宿主先用当前身份、频道和目标筛选已发布候选。每轮新建 `Selection`，不要在用户间共享。已有静态 `Skills` 可以继续使用，同一轮只选择一种来源。
+
+```go
+selection, err := experience.NewSelection([]experience.Candidate{{
+    Reference: experience.Reference{Name: "weekly-report", Revision: "7"},
+    Description: "生成周报前核对统计范围",
+}}, func(ctx context.Context, ref experience.Reference) (experience.Reference, string, error) {
+    // 由宿主在这里重新核对身份、频道、发布状态和当前版本。
+    current, body, err := lookupApproved(ctx, viewer, channel, ref.Name)
+    return current, body, err
+})
+if err != nil { return err }
+request.Experiences = selection
+result, err := engine.RunTurn(ctx, request)
+observations := selection.Exposures()
+```
+
+选择时只展示名称和描述。模型选中后才调用加载器，返回的实际版本必须与候选一致。未知名称、撤销、在途升级和读取失败都不会获得正文。每轮最多 64 个候选，每个正文不超过 64 KiB。候选集合或版本改变会更新引擎会话范围，排序变化不影响。禁用工具时不加载，单次生成不接入技能。
+
+`Exposures()` 只记录候选标识和实际加载情况。宿主独立记录采用证据与业务验收结论。做版本对照时保留原分组和版本，重试沿用同一分配，不能把“出现过”或“读过”记为“已采用”。验收反馈可用于起草下一版，发布仍由宿主审核。

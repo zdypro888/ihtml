@@ -18,6 +18,7 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	ai "github.com/zdypro888/ihtml/agent"
+	"github.com/zdypro888/ihtml/experience"
 )
 
 type scriptedModelState struct {
@@ -899,20 +900,64 @@ func TestDeepAgentLoadsSkillContentOnDemand(t *testing.T) {
 		return nil, fmt.Errorf("skill tool is not visible")
 	}
 	engine := newNativeTestEngine(&scriptedModel{state: state}, nil)
-	result, err := engine.RunTurn(context.Background(), &ai.TurnRequest{
-		System:   "按需使用流程。",
-		UserText: "执行标准流程",
-		Skills: []ai.Skill{{
-			Name:        "nbco-skill-9",
-			Description: "标准执行流程",
-			Content:     "先核对目标，再执行",
-		}},
-	})
-	if err != nil {
-		t.Fatal(err)
+	run := func(t *testing.T, dynamic bool) {
+		req := &ai.TurnRequest{
+			System:   "按需使用流程。",
+			UserText: "执行标准流程",
+			Skills: []ai.Skill{{
+				Name:        "nbco-skill-9",
+				Description: "标准执行流程",
+				Content:     "先核对目标，再执行",
+			}},
+		}
+		if dynamic {
+			skill := req.Skills[0]
+			candidate := experience.Candidate{Reference: experience.Reference{Name: skill.Name, Revision: "v3"}, Description: skill.Description}
+			catalog, err := experience.NewSelection([]experience.Candidate{candidate}, func(_ context.Context, ref experience.Reference) (experience.Reference, string, error) {
+				return ref, skill.Content, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Skills = nil
+			req.Experiences = catalog
+		}
+		result, err := engine.RunTurn(t.Context(), req)
+		if dynamic && (!req.Experiences.Exposures()[0].Loaded || len(req.Skills) != 0) {
+			t.Fatal("dynamic load missing or mutated caller")
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Text != "已按流程处理" || len(result.Steps) == 0 || result.Steps[0].ToolName != "skill" {
+			t.Fatalf("result=%+v", result)
+		}
 	}
-	if result.Text != "已按流程处理" || len(result.Steps) == 0 || result.Steps[0].ToolName != "skill" {
-		t.Fatalf("result=%+v", result)
+	t.Run("static", func(t *testing.T) { run(t, false) })
+	t.Run("versioned", func(t *testing.T) { run(t, true) })
+}
+
+func TestExperienceRevisionsRotatePrivateHistory(t *testing.T) {
+	engine := newNativeTestEngine(&scriptedModel{}, session.NewInMemoryStore[*schema.Message](nil))
+	req := &ai.TurnRequest{SessionID: "7", UserText: "test"}
+	for _, revision := range []string{"r1", "r2"} {
+		selection, err := experience.NewSelection([]experience.Candidate{{Reference: experience.Reference{Name: "skill", Revision: revision}, Description: "scope"}}, func(context.Context, experience.Reference) (experience.Reference, string, error) {
+			t.Error("unexpected lookup")
+			return experience.Reference{}, "", experience.ErrUnavailable
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Experiences = selection
+		id := engine.engineSessionID(req)
+		if id == req.EngineSession {
+			t.Fatal("edition reused stale history")
+		}
+		req.EngineSession = id
+	}
+	req.Mode = ai.TurnModeOneShot
+	if _, err := engine.RunTurn(t.Context(), req); err == nil || !strings.Contains(err.Error(), "skills") {
+		t.Fatal(err)
 	}
 }
 

@@ -176,7 +176,18 @@ func (e *Engine) RunTurn(ctx context.Context, req *ai.TurnRequest) (turnResult *
 	if req.DisableTools {
 		req.Tools = nil
 		req.Skills = nil
+		req.Experiences = nil
 		req.AllowTaskSuspend = false
+	}
+	if req.Experiences != nil {
+		if len(req.Skills) > 0 {
+			return nil, errors.New("choose either static skills or an experience selection")
+		}
+		candidates := req.Experiences.Candidates()
+		req.Skills = make([]ai.Skill, 0, len(candidates))
+		for _, c := range candidates {
+			req.Skills = append(req.Skills, ai.Skill{Name: c.Name, Description: c.Description})
+		}
 	}
 	mode, err := normalizeTurnMode(req.Mode)
 	if err != nil {
@@ -631,7 +642,7 @@ func (e *Engine) newDeepAgent(
 	}
 	if len(req.Skills) > 0 {
 		middleware, err := skillmw.NewMiddleware(ctx, &skillmw.Config{
-			Backend: newTurnSkillBackend(req.Skills),
+			Backend: newTurnSkillBackend(req.Skills, req.Experiences),
 		})
 		if err != nil {
 			return nil, nil, fmt.Errorf("构建 Eino skill 中间件: %w", err)
@@ -799,7 +810,11 @@ func (e *Engine) engineSessionID(req *ai.TurnRequest) string {
 	if e.cfg.Provider == ProviderOpenAI {
 		api = modelcap.OpenAI(model).API(e.cfg.OpenAIAPI)
 	}
-	scope, _ := json.Marshal([]string{req.SessionCapability, e.cfg.Provider, strings.TrimRight(strings.TrimSpace(e.cfg.BaseURL), "/"), api, model})
+	parts := []string{req.SessionCapability, e.cfg.Provider, strings.TrimRight(strings.TrimSpace(e.cfg.BaseURL), "/"), api, model}
+	if req.Experiences != nil {
+		parts = append(parts, req.Experiences.Scope())
+	}
+	scope, _ := json.Marshal(parts)
 	if req.Mode == ai.TurnModeOneShot && req.EngineSession != "" {
 		prefix := namespace + ":" + req.SessionID + ":" + scopeFingerprint(string(scope)) + "-"
 		if strings.HasPrefix(req.EngineSession, prefix) {

@@ -12,6 +12,8 @@ package agent
 import (
 	"context"
 	"encoding/json"
+
+	"github.com/zdypro888/ihtml/experience"
 	"github.com/zdypro888/ihtml/progress"
 )
 
@@ -290,6 +292,9 @@ type TurnRequest struct {
 	// Skills 是已按语义相关性和用户/渠道作用域裁剪的候选执行方法。
 	// 引擎只暴露元数据，由模型按需加载完整 Content。
 	Skills []Skill
+	// Experiences offers version-pinned metadata with a live, host-authorized
+	// loader. Mutually exclusive with static Skills. Never a client field.
+	Experiences *experience.Selection `json:"-"`
 	// OnEvent 可选回调：工具调用与文本产出实时上报（审计/流式）。
 	// 引擎在任意 goroutine 调用它，实现方需自行保证并发安全。
 	OnEvent func(Step)
