@@ -100,7 +100,7 @@ test('a notification page loaded after the host hides never acknowledges its uns
 });
 
 
-async function fixture(t, viewport = { width: 1100, height: 800 }, device = {}) {
+async function fixture(t, viewport = { width: 1100, height: 800 }, device = {}, lite = false) {
   const browser = await testBrowser();
   const page = await browser.newPage({ viewport, locale: 'en-US', ...device });
   t.after(() => page.close());
@@ -141,6 +141,10 @@ async function fixture(t, viewport = { width: 1100, height: 800 }, device = {}) 
   });
   await page.addStyleTag({ path: path.join(__dirname, 'ihtml.css') });
   await page.addScriptTag({ path: path.join(__dirname, 'ihtml-lib.js') });
+  if (!lite) {
+    await page.addStyleTag({ path: path.join(__dirname, 'ihtml-workspace.css') });
+    await page.addScriptTag({ path: path.join(__dirname, 'ihtml-workspace.js') });
+  }
   await page.addScriptTag({ path: path.join(__dirname, 'ihtml.js') });
   return page;
 }
@@ -2464,8 +2468,8 @@ test('replayed progress retains source update time and legacy status clears old 
  const page=await fixture(t);await page.clock.install({time:new Date('2026-11-12T08:00:00Z')});
  await page.evaluate(async()=>{backgroundExecution=true;window.a=ihtml.mountChat('#a',{locale:'en'});await a.ready()});await page.waitForFunction(()=>sockets.length===1);
  await page.evaluate(()=>{sockets[0].emit({type:'turn_start',run_id:'r',seq:1,background_replay:true});window.snapshot={message:'Still waiting',state:'waiting',counters:[{label:'Processed',unit:'items',current:1,total:19}],updated_at:'2026-11-12T07:59:00Z'};sockets[0].emit({type:'assistant_status',run_id:'r',seq:2,background_replay:true,status:snapshot.message,progress:snapshot})});
- assert.match(await page.locator('.p-meta').innerText(),/60s ago/);await page.clock.fastForward(5000);
- await page.evaluate(()=>sockets[0].emit({type:'assistant_status',run_id:'r',seq:3,background_replay:true,status:snapshot.message,progress:snapshot}));assert.match(await page.locator('.p-meta').innerText(),/65s ago/);
+ assert.match(await page.locator('.p-meta').innerText(),/1m ago/);await page.clock.fastForward(5000);
+ await page.evaluate(()=>sockets[0].emit({type:'assistant_status',run_id:'r',seq:3,background_replay:true,status:snapshot.message,progress:snapshot}));assert.match(await page.locator('.p-meta').innerText(),/1m ago/);
  await page.evaluate(()=>sockets[0].emit({type:'assistant_status',run_id:'r',seq:4,status:'Waiting for the next receipt'}));assert.equal(await page.locator('.p-progress').isVisible(),false);assert.doesNotMatch(await page.locator('.p-meta').innerText(),/ago/);
 });
 
@@ -3226,4 +3230,50 @@ test('a host fading back in resumes the open task panel without another click or
   });
   await page.waitForFunction(() => reads.length === 2, null, {timeout:2000});
   assert.equal(await page.evaluate(() => reads[1].signal.aborted), false);
+});
+
+test('a chat-only host can add the workspace without remounting the chat or replacing user choices', async t => {
+  const page = await fixture(t, {width: 820, height: 950}, {}, true);
+  await page.evaluate(async () => {
+    window.firstSDK = ihtml;
+    if (ihtml.workspaceReady || window.__ihtmlLib.createWorkspace) throw new Error('unexpected workspace');
+    window.a = ihtml.mountChat('#a', {initialMessages: [{role:'assistant', content:'Saved answer'}]});
+    await a.ready();
+    a.chat.draft('仍在编辑');
+    window.sid = a.chat.sessionId;
+  });
+  assert.match(await page.evaluate(() => {
+    try { ihtml.mount('#b'); } catch (e) { return e.message; }
+  }), /workspace/);
+  await page.addStyleTag({path: path.join(__dirname, 'ihtml-workspace.css')});
+  await page.addScriptTag({path: path.join(__dirname, 'ihtml-workspace.js')});
+  await page.evaluate(async () => {
+    if (!ihtml.workspaceReady) throw new Error('workspace failed');
+    window.b = ihtml.mount('#b', {safe:true, chatEntry:false});
+    await b.ready();
+  });
+  assert.equal(await page.locator('#a textarea').inputValue(), '仍在编辑');
+  assert.deepEqual(await page.evaluate(() => [ihtml === firstSDK, ihtml.instances().length, sid === a.chat.sessionId, !!b.layout, !!b.templates, a.chat.getMessages()[0].content]),
+    [true, 2, true, true, true, 'Saved answer']);
+  await page.evaluate(async () => {
+    b.destroy();
+    await a.refreshAuth();
+    a.destroy();
+  });
+  assert.equal(await page.evaluate(() => ihtml.instances().length), 0);
+});
+
+test('an incomplete model list never promotes the first model', async t => {
+  const page = await fixture(t, undefined, {}, true);
+  await page.evaluate(async () => {
+    const original = window.fetch;
+    window.fetch = async (url, options) => {
+      if (!new URL(url).pathname.endsWith('/api/chat/models')) return original(url, options);
+      return {ok:true,status:200,text:async()=>JSON.stringify({model_ready:true,model_select:true,models:['embedding','speech']})};
+    };
+    window.a = ihtml.mountChat('#a', {locale:'en'});
+    await a.ready();
+  });
+  await page.waitForFunction(() => document.querySelectorAll('#a datalist option').length >= 2);
+  assert.equal(await page.locator('#a input.model').inputValue(), '');
 });

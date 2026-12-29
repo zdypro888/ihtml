@@ -13,7 +13,7 @@ import (
 
 func TestUIAssetsHTTP(t *testing.T) {
 	h := UIAssets()
-	for _, path := range []string{"/ihtml.js", "/ihtml.css", "/ihtml-push-sw.js"} {
+	for _, path := range []string{"/ihtml.js", "/ihtml.css", "/ihtml-chat.js", "/ihtml-chat.css", "/ihtml-workspace.js", "/ihtml-workspace.css", "/ihtml-push-sw.js"} {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
 		if w.Code != 200 || w.Header().Get("ETag") == "" || w.Header().Get("Cache-Control") != "no-cache" || w.Body.Len() == 0 {
@@ -48,7 +48,7 @@ func TestUIAssetsRepresentations(t *testing.T) {
 	if _, ok := h.(*http.ServeMux); ok {
 		t.Fatal("standalone handler exposes a shared mutable router")
 	}
-	for _, path := range []string{"/ihtml.js", "/ihtml.css", "/ihtml-push-sw.js"} {
+	for _, path := range []string{"/ihtml.js", "/ihtml.css", "/ihtml-chat.js", "/ihtml-chat.css", "/ihtml-workspace.js", "/ihtml-workspace.css", "/ihtml-push-sw.js"} {
 		t.Run(path[1:], func(t *testing.T) {
 			t.Parallel()
 			request := func(method, accept, match string) *httptest.ResponseRecorder {
@@ -151,6 +151,42 @@ func TestEncodedAssetsServeOnlyValidRepresentations(t *testing.T) {
 		header := test.reply.Header()
 		if test.reply.Code != test.status || header.Get("Content-Encoding") != "" || header.Get("Content-Length") == body.Header().Get("Content-Length") {
 			t.Fatal("encoded asset headers leaked to error", test.reply.Code, header)
+		}
+	}
+}
+
+func TestChatAssetsExcludeEditorsAndSupportIncrementalWorkspace(t *testing.T) {
+	fetch := func(path, encoding string) string {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		r.Header.Set("Accept-Encoding", encoding)
+		w := httptest.NewRecorder()
+		UIAssets().ServeHTTP(w, r)
+		if w.Code != 200 {
+			t.Fatal(path, w.Code)
+		}
+		return w.Body.String()
+	}
+	for _, ext := range []string{".js", ".css"} {
+		main := "/ihtml" + ext
+		lite := "/ihtml-chat" + ext
+		workspace := "/ihtml-workspace" + ext
+		module := fetch(workspace, "identity")
+		full := fetch(main, "identity")
+		if !strings.Contains(full, module) || strings.Contains(fetch(lite, "identity"), module) {
+			t.Fatalf("unexpected module composition: %s", ext)
+		}
+		for _, encoding := range []string{"identity", "gzip"} {
+			size := len(fetch(lite, encoding))
+			total := len(fetch(main, encoding))
+			if size*4 >= total*3 {
+				t.Errorf("chat %s %s too large: %d/%d", ext, encoding, size, total)
+			}
+		}
+	}
+	for _, needle := range []string{"const templateStudio =", "const itemEditor =", "new EventSource(", "function activateScripts("} {
+		if strings.Contains(fetch("/ihtml-chat.js", "identity"), needle) {
+			t.Errorf("workspace in chat: %s", needle)
 		}
 	}
 }

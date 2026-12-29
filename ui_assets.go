@@ -27,10 +27,15 @@ var uiAssetsHandler = sync.OnceValue(func() http.Handler {
 // all business handlers still belong to the individual Handler.
 var uiAssets = sync.OnceValue(func() map[string]http.HandlerFunc {
 	const js = "text/javascript; charset=utf-8"
+	const css = "text/css; charset=utf-8"
 	return map[string]http.HandlerFunc{
-		"GET /ihtml.js":         uiAsset(js, "web/ihtml-lib.js", "web/ihtml.js"),
-		"GET /ihtml.css":        uiAsset("text/css; charset=utf-8", "web/ihtml.css"),
-		"GET /ihtml-push-sw.js": uiAsset(js, "web/ihtml-push-sw.js"),
+		"GET /ihtml.js":            uiAsset(js, "web/ihtml-lib.js", "web/ihtml-workspace.js", "web/ihtml.js"),
+		"GET /ihtml.css":           uiAsset(css, "web/ihtml.css", "web/ihtml-workspace.css"),
+		"GET /ihtml-chat.js":       uiAsset(js, "web/ihtml-lib.js", "web/ihtml.js"),
+		"GET /ihtml-chat.css":      uiAsset(css, "web/ihtml.css"),
+		"GET /ihtml-workspace.js":  uiAsset(js, "web/ihtml-workspace.js"),
+		"GET /ihtml-workspace.css": uiAsset(css, "web/ihtml-workspace.css"),
+		"GET /ihtml-push-sw.js":    uiAsset(js, "web/ihtml-push-sw.js"),
 	}
 })
 
@@ -51,7 +56,11 @@ func uiAsset(contentType string, paths ...string) http.HandlerFunc {
 			plain = body
 		} else {
 			plain = append(plain, body...)
-			plain = append(plain, "\n;\n"...)
+			if strings.HasPrefix(contentType, "text/javascript") {
+				plain = append(plain, "\n;\n"...)
+			} else {
+				plain = append(plain, '\n')
+			}
 		}
 	}
 	tag := etagOf(plain)

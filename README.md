@@ -182,6 +182,22 @@ history: {
 
 ## 嵌入宿主应用（SDK 形态）
 
+纯聊天页面只需要这两个资源。`UIAssets()` 和完整 Handler 都提供相同入口。
+
+```html
+<link rel="stylesheet" href="/ui/ihtml-chat.css">
+<script src="/ui/ihtml-chat.js"></script>
+<div id="assistant" style="height: 70dvh"></div>
+<script>
+  const conversation = ihtml.mountChat('#assistant', {base: '/ui/', locale: 'zh'});
+</script>
+```
+
+需要编辑工作台时，按需追加同一版本的 `ihtml-workspace.css` 与 `ihtml-workspace.js`。
+等两者加载完成且 `ihtml.workspaceReady` 为真，再调用 `ihtml.mount`。已挂载的聊天实例、草稿和连接会保留。
+完整入口 `ihtml.css` 和 `ihtml.js` 一次包含这两部分，支持声明式挂载。两种装载方式选一，避免重复初始化。
+更新版本时同步更新一组资源的缓存版本。
+
 宿主页面只需引入内核 js/css 并声明一个挂载点——**零 JS 代码**：
 
 ```html

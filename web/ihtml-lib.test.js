@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 
 global.window = {};
 require('./ihtml-lib.js');
+require('./ihtml-workspace.js');
 
 const { fmt, util, makeT, template, chatAgent, chatTrace, chatContent, itemLayout, runtime } = global.window.__ihtmlLib;
 
@@ -1291,5 +1292,19 @@ test('task pages validate identity and restrict controls and exports to the host
   }
   for (const invalid of [{}, {items:[null]}, {items:[{id:''}]}, {items:[{id:1}, {id:1}]}]) {
     assert.throws(() => page(invalid, origin), TypeError);
+  }
+});
+
+test('source timestamps use compact age, including future clocks and previous weeks', () => {
+  const now = Date.UTC(2026, 11, 29, 12);
+  const en = makeT('en'), zh = makeT('zh');
+  assert.equal(fmt.progressAge('invalid', en, now), '');
+  for (const [age, text] of [[0,'Receipt just received'], [59,'Updated 59s ago'], [60,'Updated 1m ago'], [3601,'Updated 1h ago'], [86400,'Updated 1d ago']]) {
+    assert.equal(fmt.progressAge(now - age * 1000, en, now), text);
+  }
+  assert.equal(fmt.progressAge(now - 2 * 3600000, zh, now), '2 小时前更新');
+  for (const age of [-1, 604800, 4015862]) {
+    const at = now - age * 1000;
+    assert.equal(fmt.progressAge(at, zh, now), '更新于 ' + fmt.date(at));
   }
 });
