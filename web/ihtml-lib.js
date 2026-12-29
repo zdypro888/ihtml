@@ -37,6 +37,7 @@
       cancellation_ack_timeout: '未收到服务器撤销回执，执行状态未知。请重新连接后再确认。', cancellation_failed: '撤销失败，执行状态未确认。',
       confirm_expired: '确认授权已过期，不能再用此卡发起操作。已提交过的请求请核对原记录。', expires_in: '剩余', expires_at: '到期', review_confirmation_request: '请只核对本次选中的原操作记录：先查询这些记录及原任务的最新状态，对仍需执行的原范围重新预览并生成有效确认卡。已执行或结果未知的操作不得重复提交。本次仅核对，不代表批准任何变更。', restore_confirmation: '核对并恢复确认', restore_confirmation_hint: '历史记录不包含执行授权。先核对原操作，再生成有效确认卡；此步骤不会批准变更。', refresh_confirmation: '刷新预览', refresh_confirmation_request: '请继续原请求：先核对原任务，刷新过期预览并生成新的确认卡；不要重复提交已执行或结果未知的操作。',
       params_title: '操作参数', debug_title: '调试详情', tools_called: '调用 {n} 个工具',
+      jobs_details: '查看任务', jobs_review: '去验收', jobs_open_failed: '无法打开任务，请刷新后再试。',
       jobs_title: '后台任务', jobs_pause: '暂停', jobs_resume: '继续', jobs_cancel: '取消任务', jobs_back: '返回',
       jobs_confirm: '确认取消', jobs_export: '导出结果', jobs_previous: '上一页', jobs_next: '下一页', jobs_empty: '暂无后台任务',
       jobs_failed: '暂时无法读取任务。', jobs_checking: '正在核对任务状态…', jobs_unknown: '操作结果尚未确认，请核对最新状态。',
@@ -168,6 +169,7 @@
       cancellation_ack_timeout: 'No cancellation acknowledgement was received; execution status is unknown. Reconnect before taking further action.', cancellation_failed: 'Cancellation failed; execution status is not confirmed.',
       confirm_expired: 'Authorization expired; this card can no longer start an operation. Check the original records for any previously submitted request.', expires_in: 'Time left', expires_at: 'Expires', review_confirmation_request: 'Only review the selected original operation records: check their latest state and original tasks, then refresh previews and issue valid confirmation cards for the original scope that still needs work. Do not resubmit completed or unknown operations. This is a review request, not approval for any change.', restore_confirmation: 'Review and restore confirmation', restore_confirmation_hint: 'History carries no execution authority. Review the original operations before issuing fresh confirmation cards; this does not approve changes.', refresh_confirmation: 'Refresh preview', refresh_confirmation_request: 'Continue the original request: verify the original task, refresh the expired preview and issue a new confirmation card. Do not repeat completed or unknown operations.',
       params_title: 'Parameters', debug_title: 'Debug', tools_called: '{n} tool calls',
+      jobs_details: 'View task', jobs_review: 'Review delivery', jobs_open_failed: 'Unable to open this task. Refresh and try again.',
       jobs_title: 'Background tasks', jobs_pause: 'Pause', jobs_resume: 'Resume', jobs_cancel: 'Cancel task', jobs_back: 'Back',
       jobs_confirm: 'Confirm cancellation', jobs_export: 'Export result', jobs_previous: 'Previous', jobs_next: 'Next', jobs_empty: 'No background tasks',
       jobs_failed: 'Tasks are unavailable right now.', jobs_checking: 'Checking task status…', jobs_unknown: 'Outcome unconfirmed. Check the latest task status.',
@@ -1986,6 +1988,8 @@
           id:item.id, version:item.version, title:String(item.title ?? ''), summary:String(item.summary ?? ''),
           total, done:Number.isFinite(item.done) ? Math.min(total, Math.max(0, item.done)) : 0,
           actions, download:download(item.download, origin),
+          ...(identifier(item.version) && ['details','review'].includes(item.open) ? {open:item.open} : {}),
+          ...(item.progress ? {progress:chatTrace.progressView(item.progress)} : {}),
         };
       });
       return {items, cursor:identifier(result.cursor) ? result.cursor : ''};

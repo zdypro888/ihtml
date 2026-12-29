@@ -3354,3 +3354,42 @@ test('streamed HTML views activate only on final answers and never install model
   assert.match(await page.locator('#b .iv-bar').innerText(), /<button/);
   assert.equal(await page.locator('#b .answer pre').count(), 4);
 });
+
+
+test('versioned task inspection opens the host review without an execution decision', async t => {
+  const page = await fixture(t, {width:390, height:850}, {}, true);
+  await page.evaluate(async () => {
+    window.opens = [];
+    window.controls = [];
+    window.job = {id:'5', title:'Monthly export', version:'r1', open:'details', actions:['pause','accept'],
+      progress:{message:'Reading receipts',counters:[{label:'Checked',current:7,total:10}],updated_at:'2023-01-01T00:00:00Z'}};
+    window.a = ihtml.mountChat('#a', { locale:'en', tasks:{
+      list: async () => ({items:[job]}),
+      open: async ({id,version,intent}) => opens.push([id, version, intent]),
+      control: async ({action}) => controls.push(action),
+    }});
+    await a.ready();
+    a.chat.tasks.open();
+  });
+  const row = page.locator('#a .ihtml-job');
+  await row.waitFor({state:'visible'});
+  assert.match(await row.innerText(),/Checked 7\/10/);
+  assert.doesNotMatch(await row.innerText(),/Accept|[0-9]{6}s ago/);
+  await row.getByRole('button',{name:'View task'}).click();
+  await page.evaluate(async () => {
+    window.job={id:'5',version:'r2',title:'Monthly export',open:'review',summary:'Submitted'};
+    await a.chat.tasks.refresh();
+  });
+  await row.getByRole('button',{name:'Review delivery'}).click();
+  assert.deepEqual(await page.evaluate(()=>opens), [['5','r1','details'],['5','r2','review']]);
+  assert.deepEqual(await page.evaluate(()=>controls), []);
+  assert.doesNotMatch(await row.innerText(),/Reading receipts/);
+  await page.evaluate(async () => {
+    window.b = ihtml.mountChat('#b', {tasks:{list:async()=>({items:[{...job,actions:['retry','cancel']}]})}});
+    await b.ready(); b.chat.tasks.open();
+    a.chat.tasks.close();
+  });
+  await page.waitForSelector('#b .ihtml-job');
+  assert.equal(await page.locator('#b .ihtml-job button').count(), 0);
+  assert.equal(await page.evaluate(()=>a.chat.tasks.opened), false);
+});

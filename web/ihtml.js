@@ -1698,7 +1698,7 @@
       const labels = {pause:T('jobs_pause'), resume:T('jobs_resume'), cancel:T('jobs_cancel'), retry:T('retry')};
       const back = [], views = new Map();
       let cursor = '', nextCursor = '', confirming = null;
-      let timer, read, control, failedPage, opened = false, visible = false, uncertain = false;
+      let timer, read, control, inspection, failedPage, opened = false, visible = false, uncertain = false;
       note.setAttribute('role', 'status');
       rows.id = 'ihtml-jobs-' + instanceID;
       rows.tabIndex = 0;
@@ -1721,18 +1721,22 @@
         const row = el('section', 'ihtml-job');
         const title = el('strong'), detail = el('span'), progress = el('progress');
         const actions = el('div', 'ihtml-job-actions');
-        row.append(title, detail, progress, actions);
-        return {row, title, detail, progress, actions};
+        const facts = el('span', 'ihtml-job-facts');
+        row.append(title, detail, facts, progress, actions);
+        return {row, title, detail, facts, progress, actions};
       }
       function showActions(view) {
         const {item, actions} = view;
         const confirm = confirming?.id === item.id && confirming.version === item.version;
-        const signature = JSON.stringify([item.actions, item.download, confirm]);
+        const signature = JSON.stringify([item.actions, item.download, item.open, confirm]);
         if (view.signature === signature) return;
         view.signature = signature;
         const hadFocus = actions.contains(doc.activeElement);
         actions.replaceChildren();
-        for (const action of item.actions) {
+        if (item.open && config.open) {
+          actions.append(button(T('jobs_' + item.open), () => inspectTask(view.item)));
+        }
+        for (const action of config.control && !readOnly ? item.actions : []) {
           if (action !== 'cancel') {
             actions.append(button(labels[action], () => run(view.item, action)));
           } else if (confirm) {
@@ -1767,7 +1771,7 @@
         items.forEach((item, index) => {
           const view = views.get(item.id) || newRow();
           views.set(item.id, view);
-          const {row,title,detail,progress} = view;
+          const {row,title,detail,facts,progress} = view;
           if (rows.children[index] !== row) rows.insertBefore(row, rows.children[index] || null);
           const old = view.item;
           view.item = item;
@@ -1779,6 +1783,13 @@
             detail.textContent = item.summary;
             detail.hidden = !item.summary;
           }
+          const source = item.progress;
+          const parts = source ? chat.progressParts(source) : [];
+          if (source?.message && source.message !== item.summary) parts.unshift(source.message);
+          if (source?.updatedAt) parts.push(lib.fmt.progressAge(source.updatedAt, T));
+          const text = parts.join(' · ');
+          if (facts.textContent !== text) facts.textContent = text;
+          facts.hidden = !text;
           if (old?.total !== item.total || old?.done !== item.done) {
             progress.hidden = !item.total;
             if (item.total) { progress.max = item.total; progress.value = item.done; }
@@ -1801,7 +1812,7 @@
         pager.inert = false;
       }
       async function refresh(target = cursor, direction = 0) {
-        if (!canRead() || control || (read && !direction)) return;
+        if (!canRead() || control || inspection || (read && !direction)) return;
         stopRead();
         const request = read = new AbortController();
         pager.inert = !!direction;
@@ -1838,8 +1849,30 @@
           }
         }
       }
+      // Opening the host's own review surface is read-only here. It is
+      // never sent to the execution callback as a decision.
+      async function inspectTask(item) {
+        if (inspection || control || !canRead() || views.get(item.id)?.item !== item || !item.open) return;
+        stopRead();
+        const request = inspection = new AbortController();
+        rows.inert = pager.inert = true;
+        try {
+          await boundedChatHook(() => config.open({
+            id:item.id, version:item.version, intent:item.open, signal:request.signal,
+          }), request.signal, 30000);
+        } catch {
+          if (inspection === request) note.textContent = T('jobs_open_failed');
+        } finally {
+          request.abort();
+          if (inspection === request) {
+            inspection = null;
+            rows.inert = pager.inert = false;
+            if (canRead()) timer = setTimeout(() => refresh(), 4000);
+          }
+        }
+      }
       async function run(item, action) {
-        if (control || rows.inert || !canRead() || views.get(item.id)?.item !== item ||
+        if (readOnly || !config.control || control || rows.inert || !canRead() || views.get(item.id)?.item !== item ||
             !item.actions.includes(action) || (action === 'cancel' && (confirming?.id !== item.id || confirming.version !== item.version))) return;
         stopRead();
         const request = control = new AbortController();
@@ -1864,7 +1897,8 @@
       function reset() {
         stopRead();
         control?.abort();
-        control = confirming = failedPage = null;
+        inspection?.abort();
+        control = inspection = confirming = failedPage = null;
         uncertain = rows.inert = false;
         setOpen(false);
         views.clear();
@@ -1893,7 +1927,11 @@
         else { stopRead(); setConfirmation(null); }
       }
       const unwatch = watchPanelVisibility(box, syncVisibility);
-      return {reset, destroy() { unwatch(); reset(); }};
+      return {
+        reset, refresh, open: () => setOpen(true), close: () => setOpen(false),
+        get opened() { return opened; },
+        destroy() { unwatch(); reset(); },
+      };
     }
 
     const chat = {
@@ -5251,6 +5289,12 @@
         history: {open: () => { if (!destroyed && !authRefreshing) chat.history?.open(); }, close: () => chat.history?.close(), refresh: () => chat.history?.refresh(), get opened() { return !!chat.history?.opened; }},
         // 仅连接会话标识，不是授权凭据；宿主可据此标记当前历史记录。
         get sessionId() { return destroyed || authRefreshing ? '' : chatSessionID(); },
+        tasks: {
+          open() { if (!destroyed && !authRefreshing) chat.jobs?.open(); },
+          close() { chat.jobs?.close(); },
+          refresh() { return chat.jobs?.refresh(); },
+          get opened() { return !!chat.jobs?.opened; },
+        },
         getMessages: () => chat.getMessages(),
         clear: () => {
           if (destroyed || authRefreshing) return;
@@ -5586,7 +5630,11 @@
           opts.routing = opts.routing || (opts.standalone ? 'hash' : 'memory');
           if (opts.routing !== 'memory' && opts.routing !== 'hash') throw new TypeError('ihtml.mount: routing must be "memory" or "hash"');
         }
-        if (opts.tasks != null && (typeof opts.tasks.list !== 'function' || typeof opts.tasks.control !== 'function')) throw new TypeError('ihtml: task list and control callbacks required');
+        if (opts.tasks != null && (typeof opts.tasks.list !== 'function' ||
+            (opts.tasks.open != null && typeof opts.tasks.open !== 'function') ||
+            (opts.tasks.control != null && typeof opts.tasks.control !== 'function'))) {
+          throw new TypeError('ihtml: tasks require list and optional open/control callbacks');
+        }
         if (opts.attachments != null) {
           const config = opts.attachments;
           if (!opts[chatOnlyOption] || !Array.isArray(config.choices) || !config.choices.length ||

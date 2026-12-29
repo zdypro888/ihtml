@@ -751,3 +751,7 @@ body, err := report.Markdown() // HTML 消息使用 report.HTML()
 `mountChat` 传入 `tasks: { title, list({cursor,signal}), control({id,version,action,signal}) }`。list 返回 `{items,cursor?}`，每项为 `{id,version,title,summary,done,total,actions,download?}`。每页的 `id` 必须唯一，`id` 和 `version` 使用非空字符串或安全整数。缺少有效版本时只展示任务信息。只有宿主允许的 `pause`、`resume`、`cancel`、`retry` 才会显示。取消要再次确认，任务版本变化后原确认失效。下载地址须同源。
 
 面板打开且可见时定期刷新，权限切换会清空。读取失败可重试，翻页保留原请求的游标。控制请求没有收到明确结果时应先核对任务状态，面板不会自动重发。宿主负责授权、版本冲突、作业执行和结果保留。
+
+`progress.JobPage` 可作为 Go 侧列表响应。`progress.Snapshot` 提供与对话同源的进度、计数和时间，未知总量不显示百分比。`control` 可以省略，省略时不展示写入动作。传入 `open({id,version,intent,signal})` 并让任务声明 `open:"details"` 或 `open:"review"`，即可打开宿主自己的详情或验收页。打开验收页不会提交结果。宿主可以通过 `instance.chat.tasks.open()/close()/refresh()` 和 `.opened` 管理面板。
+
+使用持久执行器时，先在事务里鉴权并锁定记录，通过 `progress.Dispatch.Actions()` 计算可用动作，通过 `Next(progress.Control)` 核对身份、版本和状态，再原子更新原记录和版本。仅允许暂停尚未领取的任务，恢复保留原退避时间。显式重试仅提前已安排且允许重试的下一次派发，不会重放已完成、结果不明或执行中的调用。执行完成后的业务验收由独立验收人处理。
