@@ -57,7 +57,7 @@ func TestLiveResponsesAgentWorkflow(t *testing.T) {
 	}
 	key := liveModelAPIKey(t)
 
-	for _, model := range []string{"gpt-6.1-sol", "gpt-6.1-terra"} {
+	for _, model := range liveModelNames() {
 		t.Run(model, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 			defer cancel()
@@ -166,6 +166,14 @@ func TestLiveResponsesAgentWorkflow(t *testing.T) {
 	}
 }
 
+// Preserve the historical matrix unless a single model was requested.
+func liveModelNames() []string {
+	if name := strings.TrimSpace(os.Getenv("IHTML_LIVE_MODEL")); name != "" {
+		return []string{name}
+	}
+	return []string{"gpt-6.1-sol", "gpt-6.1-terra"}
+}
+
 // 实际模型验收共用同一凭据入口；从不把密钥写到测试文件或日志。
 func liveModelAPIKey(t *testing.T) string {
 	t.Helper()
@@ -177,23 +185,64 @@ func liveModelAPIKey(t *testing.T) string {
 	if err != nil {
 		t.Fatal("unified credentials unavailable")
 	}
-	var credentials struct {
+	key := liveServiceKey(raw, strings.TrimSpace(os.Getenv("IHTML_LIVE_SERVICE")))
+	if key == "" {
+		t.Fatal("missing or invalid live-test service in unified credentials")
+	}
+	return key
+}
+
+// A test targets the official endpoint. Do not silently switch billing
+// accounts or reuse credentials belonging to another endpoint.
+func liveServiceKey(raw []byte, name string) string {
+	var file struct {
 		Services map[string]json.RawMessage `json:"services"`
 	}
-	if json.Unmarshal(raw, &credentials) != nil {
-		t.Fatal("unified credentials invalid")
+	if json.Unmarshal(raw, &file) != nil {
+		return ""
 	}
-	var service struct {
+	if name == "" {
+		name = "iclouder_ai"
+	}
+	var svc struct {
+		APIKey      string `json:"api_key"`
+		BaseURL     string `json:"base_url"`
 		Credentials struct {
 			APIKey string `json:"api_key"`
 		} `json:"credentials"`
 	}
-	if json.Unmarshal(credentials.Services["iclouder_ai"], &service) != nil {
-		t.Fatal("iclouder_ai configuration invalid")
+	if json.Unmarshal(file.Services[name], &svc) != nil {
+		return ""
 	}
-	key := service.Credentials.APIKey
-	if key == "" {
-		t.Fatal("iclouder_ai credential unavailable")
+	switch name {
+	case "openai":
+		if base := strings.TrimRight(strings.TrimSpace(svc.BaseURL), "/"); base != "" && base != "https://api.openai.com/v1" {
+			return ""
+		}
+		return strings.TrimSpace(svc.APIKey)
+	case "iclouder_ai":
+		return strings.TrimSpace(svc.Credentials.APIKey)
 	}
-	return key
+	return ""
+}
+
+func TestLiveFixtureConfig(t *testing.T) {
+	raw := []byte(`{"services":{"openai":{"api_key":"a"},"iclouder_ai":{"credentials":{"api_key":"b"}},"other":{"api_key":"c"}}}`)
+	for service, want := range map[string]string{"": "b", "iclouder_ai": "b", "openai": "a", "other": ""} {
+		if liveServiceKey(raw, service) != want {
+			t.Fatalf("wrong service %q", service)
+		}
+	}
+	alias := []byte(`{"services":{"openai":{"base_url":"https://fixture.invalid/v1","api_key":"a"}}}`)
+	if liveServiceKey(alias, "openai") != "" || liveServiceKey(alias, "") != "" {
+		t.Fatal("unexpected credential fallback")
+	}
+	t.Setenv("IHTML_LIVE_MODEL", "")
+	if len(liveModelNames()) != 2 {
+		t.Fatal("missing legacy matrix")
+	}
+	t.Setenv("IHTML_LIVE_MODEL", " gpt-6.3-astra ")
+	if models := liveModelNames(); len(models) != 1 || models[0] != "gpt-6.3-astra" {
+		t.Fatal("explicit model was not selected")
+	}
 }

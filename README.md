@@ -577,9 +577,17 @@ type ScopedPagePublicationService interface { … } // 对 ScopedService 做类�
 
 GPT-6.1 Terra 的工具调用必须使用 `OpenAIAPI:"responses"`；SDK 在发送错误协议请求前拒绝，普通无工具文本请求不受该规则影响。模型可用性以实际账户的模型列表和代表性流程验收为准。
 
-显式真实模型验收：`IHTML_LIVE_AGENT_TEST=1 GOWORK=off go test ./agent/eino -run TestLiveResponsesAgentWorkflow -v`。只读取统一 `~/.config/credentials` 内 `iclouder_ai` 凭据；Sol/Terra 对同一组十个合成身份执行只读工具、本机计数回执、原生压缩、checkpoint 暂停/恢复、重复恢复拒绝和后续会话核对。默认测试跳过网络调用；测试不清空真实云盘、不转移真实身份。测试 Store 为内存存储，只证明重建 Engine 后使用同一 Store 恢复，不能据此声称某个宿主已经接好持久数据库。
+真实模型验收默认关闭，开启后会产生模型用量。想用 GPT-6.3 Astra 验证工具调用和审批，可在已配置统一凭据的开发机上运行以下命令。
 
-实际并发决策可用 `IHTML_LIVE_PARALLEL_TEST=1 GOWORK=off go test ./agent/eino -run TestLiveResponsesParallelScheduling -v` 验收：用户只要求查询 A、B 状态，不提示并发，两个 Handler 必须真实重叠且各查询一次。测试读取统一凭据，使用只读合成状态，不进入生产对话或操作真实文件；2026-10-30 Sol/Terra 两个模型均通过。它证明该场景的并发调度，不是所有业务流程或生产迁移完成的证明。
+```sh
+IHTML_LIVE_SERVICE=openai IHTML_LIVE_MODEL=gpt-6.3-astra \
+  IHTML_LIVE_AGENT_TEST=1 IHTML_LIVE_PARALLEL_TEST=1 GOWORK=off \
+  go test -count=1 ./agent/eino -run '^TestLiveResponses(AgentWorkflow|ParallelScheduling)$' -v
+```
+
+- `IHTML_LIVE_SERVICE=openai` 从 `~/.config/credentials` 的 `services.openai.api_key` 读取凭据，请求官方端点。原有测试命令仍默认使用 `iclouder_ai`。选定账号后，缺少配置会报错。省略 `IHTML_LIVE_MODEL` 会运行原来的 Sol 和 Terra 两种模型。
+- `IHTML_LIVE_AGENT_TEST=1` 使用十条合成记录和内存回执，验证工具检索、上下文压缩、重建引擎后恢复审批、拒绝重复执行和后续对话。它使用同一个内存 Store，宿主的数据库恢复需要另行验证。
+- `IHTML_LIVE_PARALLEL_TEST=1` 只要求模型查询项目 A 和 B 的状态。两次只读调用须真正并行，各执行一次。测试不会写入实际项目。
 
 实现依据：[Eino Runner](https://www.cloudwego.io/docs/eino/core_modules/eino_adk/agent_extension/)、[Eino 中断恢复](https://www.cloudwego.io/docs/eino/quick_start/chapter_07_interrupt_resume/)、[Codex harness](https://developers.openai.com/blog/codex-as-a-platform)、[Claude tool runner](https://platform.claude.com/docs/en/agents-and-tools/tool-use/tool-runner)、[Terra 模型](https://developers.openai.com/api/docs/models/gpt-6.1-terra)。
 

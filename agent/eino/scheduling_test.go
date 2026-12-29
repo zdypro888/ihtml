@@ -49,7 +49,7 @@ func TestLiveResponsesParallelScheduling(t *testing.T) {
 		t.Skip("explicit live parallel test opt-in required")
 	}
 	key := liveModelAPIKey(t)
-	for _, name := range []string{"gpt-6.1-sol", "gpt-6.1-terra"} {
+	for _, name := range liveModelNames() {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 			defer cancel()
