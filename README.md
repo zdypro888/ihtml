@@ -503,7 +503,9 @@ Template 只定义可复用结构。新业务 Item 通过 `Item.Meta["slot"] == 
 | 对话治理 | `chat.Config{ConfirmSecret, ConfirmNonceStore, SessionStore, SessionNamespace, SessionCapabilityVersion, TurnInterceptor, WriteInterceptor, WritesPerMinute, AllowModelSelect, EnableDeepAgent, MaxModelCallsPerTurn, MaxModelRetries, MaxSubtasksPerTurn, MaxToolCallsPerTurn, MaxToolCallsPerTool, MaxRepeatedToolCalls, MaxProviderResponseBytes, MaxModelOutputBytesPerCall, MaxModelOutputBytesPerTurn, MaxModelOutputEventsPerTurn, MaxAssistantMessageBytes, MaxReasoningBytesPerTurn, MaxTurnDuration, MaxOutstandingHostCallbacks, MaxOutstandingObservations, MaxOutstandingOperations}`；Fast 默认启用，Deep 显式开放；会话经能力作用域化的 csid 跨断线恢复上下文；宿主拦截器受 context 与 5 秒上限保护，只应通过 `chat.NewUserFacingError` 标记已经审查、允许发给终端用户的错误文案，其他内部错误会被泛化 |
 | AI 运行时扩展 | `RuntimeConfigProvider` 在每轮模型创建前只覆盖 generation 字段，不能改变凭据、URL、提示词、工具权限或预算，等待时间受 5 秒和本轮 deadline 的较短者约束；`TurnObserver` 以 best-effort 异步接收不含正文、工具参数和原始错误的 started/completed/failed 指标快照，同一轮内已接收的快照保持顺序，但过载或不遵守 context 的回调可导致后续快照丢弃。它使用独立观察额度，回调错误、阻塞与 panic 不影响对话，也不会挤占授权/确认等关键宿主回调 |
 
-## 前端内核能力（v0.6）
+## 前端内核能力
+
+从 v0.6 升级时，可以保留原来的完整入口。需要缩小聊天首屏时，按[嵌入说明](#嵌入宿主应用sdk-形态)拆分加载。选择[只读报表](#聊天和工作台里的只读报表)或[后台任务面板](#可选的后台任务面板)都无需先挂载工作台。接入已有 Agent 时，参见[模型协议](docs/ai-integration.md#原生-eino-与-responses)和[按版本复用经验](docs/ai-integration.md#按版本复用经验)。
 
 - **SPA 生命周期**：`ihtml.destroy()` 回收监听、请求、定时器、SSE、WS 与 DOM，支持 mount→destroy→mount 与**同页多实例并存**（`ihtml.instances()` 枚举）；`ready()` Promise 与 `onReady/onAuthError/onConnection` 回调
 - **鉴权刷新**：`auth()` 只在每次 REST 请求时求值并写入 `X-Ihtml-User` header；原生 EventSource/WebSocket 无法设置自定义 header，可选 `connectionAuth()` 只返回一次性或短期连接票据并放入连接 query（同源 cookie 场景无需提供）。不要返回会进入 URL 的长期 bearer；票据的签发与校验由宿主负责。`refreshAuth()` 会清理旧用户 UI 与对话状态，再按新身份完整重载
@@ -748,10 +750,10 @@ body, err := report.Markdown() // HTML 消息使用 report.HTML()
 
 ### 可选的后台任务面板
 
-`mountChat` 传入 `tasks: { title, list({cursor,signal}), control({id,version,action,signal}) }`。list 返回 `{items,cursor?}`，每项为 `{id,version,title,summary,done,total,actions,download?}`。每页的 `id` 必须唯一，`id` 和 `version` 使用非空字符串或安全整数。缺少有效版本时只展示任务信息。只有宿主允许的 `pause`、`resume`、`cancel`、`retry` 才会显示。取消要再次确认，任务版本变化后原确认失效。下载地址须同源。
+给 `mountChat` 传入 `tasks`，至少实现 `list({cursor,signal})`。它返回 `{items,cursor?}`。任务包含 `id`、`version`、`title`，可选字段包括 `summary`、`progress`、`open`、`actions` 和 `download`。每页的 `id` 必须唯一，`id` 和 `version` 使用非空字符串或安全整数。缺少有效版本时只展示任务信息。只有宿主允许的 `pause`、`resume`、`cancel`、`retry` 才会显示。取消要再次确认，任务版本变化后原确认失效。下载地址须同源。
 
 面板打开且可见时定期刷新，权限切换会清空。读取失败可重试，翻页保留原请求的游标。控制请求没有收到明确结果时应先核对任务状态，面板不会自动重发。宿主负责授权、版本冲突、作业执行和结果保留。
 
-`progress.JobPage` 可作为 Go 侧列表响应。`progress.Snapshot` 提供与对话同源的进度、计数和时间，未知总量不显示百分比。`control` 可以省略，省略时不展示写入动作。传入 `open({id,version,intent,signal})` 并让任务声明 `open:"details"` 或 `open:"review"`，即可打开宿主自己的详情或验收页。打开验收页不会提交结果。宿主可以通过 `instance.chat.tasks.open()/close()/refresh()` 和 `.opened` 管理面板。
+`progress.JobPage` 可作为 Go 侧列表响应。`progress.Snapshot` 提供与对话同源的进度、计数和时间，未知总量不显示百分比。传入 `control({id,version,action,signal})` 才会展示写入动作。传入 `open({id,version,intent,signal})` 并让任务声明 `open:"details"` 或 `open:"review"`，即可打开宿主自己的详情或验收页。打开验收页不会提交结果。宿主可以通过 `instance.chat.tasks.open()/close()/refresh()` 和 `.opened` 管理面板。
 
 使用持久执行器时，先在事务里鉴权并锁定记录，通过 `progress.Dispatch.Actions()` 计算可用动作，通过 `Next(progress.Control)` 核对身份、版本和状态，再原子更新原记录和版本。仅允许暂停尚未领取的任务，恢复保留原退避时间。显式重试仅提前已安排且允许重试的下一次派发，不会重放已完成、结果不明或执行中的调用。执行完成后的业务验收由独立验收人处理。
