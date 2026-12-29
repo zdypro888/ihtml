@@ -527,3 +527,92 @@ func TestProviderCompactionProductionConstructorAndStreamingToolLoop(t *testing.
 		t.Fatal("provider production tool loop failed", requests, executed, err)
 	}
 }
+
+func TestAutomaticProtocolUsesEffectiveModelAndEffort(t *testing.T) {
+	type wire struct{ path, name, effort string }
+	got := make(chan wire, 6)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b struct {
+			Model     string
+			Reasoning struct{ Effort string }
+			Stream    bool
+		}
+		if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
+			t.Error(err)
+			return
+		}
+		got <- wire{r.URL.Path, b.Model, b.Reasoning.Effort}
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/responses" {
+			response := responseFixture("completed", responseText("ok"))
+			if b.Stream {
+				writeResponseSSE(w, "response.completed", response)
+			} else {
+				json.NewEncoder(w).Encode(response)
+			}
+			return
+		}
+		fmt.Fprint(w, `{"id":"x","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`)
+	}))
+	defer srv.Close()
+	for _, tt := range []struct {
+		base, override, api string
+		disable             bool
+		want                wire
+	}{
+		{"gateway", "gpt-6.3-astra", "auto", true, wire{"/v1/responses", "gpt-6.3-astra", "low"}},
+		{"gateway", "gpt-6.3-astra", "", false, wire{"/v1/responses", "gpt-6.3-astra", "medium"}},
+		{"gpt-6.3-astra", "gateway", "auto", false, wire{"/v1/chat/completions", "gateway", ""}},
+		{"gpt-6.3-astra", "gpt-6.3-astra-custom", "responses", true, wire{"/v1/responses", "gpt-6.3-astra-custom", "none"}},
+	} {
+		engine, err := New(t.Context(), Config{Provider: ProviderOpenAI, OpenAIAPI: tt.api, APIKey: "dummy", BaseURL: srv.URL + "/v1", Model: tt.base, ReasoningEffort: "medium", MaxCompletionTokens: 8192})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := &ai.TurnRequest{Mode: ai.TurnModeOneShot, UserText: "ok", Model: tt.override, MaxOutputTokens: 321}
+		if tt.disable {
+			req.Reasoning = ai.ReasoningDisabled
+		}
+		result, err := engine.RunTurn(t.Context(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if g := <-got; g != tt.want || result.Text != "ok" {
+			t.Errorf("got %+v text=%q want %+v", g, result.Text, tt.want)
+		}
+	}
+}
+
+func TestModelAndProtocolScopePrivateReplayAndApproval(t *testing.T) {
+	engine := newNativeTestEngine(&scriptedModel{}, session.NewInMemoryStore[*schema.Message](nil))
+	engine.cfg = Config{Provider: ProviderOpenAI, Model: "gateway", OpenAIAPI: "auto", BaseURL: "https://example.test/v1"}
+	req := ai.TurnRequest{Mode: ai.TurnModeDeep, SessionID: "71", SessionCapability: "same", UserText: "continue"}
+	req.EngineSession = engine.engineSessionID(&req)
+	if req.EngineSession == "" {
+		t.Fatal("missing private session")
+	}
+	engine.cfg.OpenAIAPI = "chat_completions"
+	engine.cfg.BaseURL += "/"
+	if engine.engineSessionID(&req) != req.EngineSession {
+		t.Fatal("equivalent configuration rotated")
+	}
+	engine.cfg.OpenAIAPI = "responses"
+	if engine.engineSessionID(&req) == req.EngineSession {
+		t.Fatal("protocol reused private history")
+	}
+	engine.cfg.OpenAIAPI = "auto"
+	req.Model = "other"
+	if engine.engineSessionID(&req) == req.EngineSession {
+		t.Fatal("model reused private history")
+	}
+	req.Mode = ai.TurnModeOneShot
+	if _, err := engine.RunTurn(t.Context(), &req); err == nil || !strings.Contains(err.Error(), "cannot create or rotate") {
+		t.Fatalf("one-shot resume=%v", err)
+	}
+	req.Mode = ai.TurnModeDeep
+	req.RequireApproval = true
+	req.Resume = &ai.ResumeRequest{CheckPointID: approvalCheckpointID(req.EngineSession), Decisions: map[string]bool{"one": true}}
+	if _, err := engine.RunTurn(t.Context(), &req); err == nil || !strings.Contains(err.Error(), "approval resume binding") {
+		t.Fatalf("approval resume=%v", err)
+	}
+}

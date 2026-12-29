@@ -107,8 +107,8 @@ func TestExternalConsumerResolvesClaudeDefaults(t *testing.T) {
 }
 
 func TestSchemaV2StrictlyPreservesV1Compatibility(t *testing.T) {
-	if chatconfig.CurrentSchemaVersion != 2 {
-		t.Fatalf("current schema version = %d, want 2", chatconfig.CurrentSchemaVersion)
+	if chatconfig.CurrentSchemaVersion != 3 {
+		t.Fatalf("current schema version = %d, want 3", chatconfig.CurrentSchemaVersion)
 	}
 	legacy := strings.Replace(claudeConfig(`{"type":"auth_token","ref":"legacy"}`), `"schema_version": 2`, `"schema_version": 1`, 1)
 	result, err := chatconfig.NewLoader(chatconfig.Options{Secrets: staticSecrets(secretSentinel)}).Decode(context.Background(), strings.NewReader(legacy))
@@ -262,7 +262,7 @@ func TestStrictJSONAndTypedErrors(t *testing.T) {
 		{"unknown root", `{"schema_version":1,"enabled":false,"future":true}`, chatconfig.ErrorUnknownField},
 		{"unknown nested", `{"schema_version":1,"enabled":false,"generation":{"future":true}}`, chatconfig.ErrorUnknownField},
 		{"trailing", `{"schema_version":1,"enabled":false} {}`, chatconfig.ErrorSyntax},
-		{"wrong version", `{"schema_version":3,"enabled":false}`, chatconfig.ErrorUnsupportedVersion},
+		{"wrong version", `{"schema_version":4,"enabled":false}`, chatconfig.ErrorUnsupportedVersion},
 		{"missing enabled", `{"schema_version":1}`, chatconfig.ErrorValidation},
 	}
 	loader := chatconfig.NewLoader(chatconfig.Options{})
@@ -401,4 +401,22 @@ func FuzzLoaderDecodeNeverPanics(f *testing.F) {
 	f.Fuzz(func(t *testing.T, raw string) {
 		_, _ = loader.Decode(context.Background(), strings.NewReader(raw))
 	})
+}
+
+func TestProtocolVersionedConfig(t *testing.T) {
+	base := strings.NewReplacer(`"provider": "claude"`, `"provider": "openai"`, "https://gateway.example/api/anthropic", "http://127.0.0.1:11434/v1").Replace(claudeConfig(`{"type":"none"}`))
+	loader := chatconfig.NewLoader(chatconfig.Options{})
+	for _, v := range []int{1, 2, 3} {
+		for _, api := range []string{"auto", "responses", "chat_completions", "other"} {
+			raw := strings.Replace(base, `"schema_version": 2`, fmt.Sprintf(`"schema_version": %d, "openai_api": %q, "reasoning_effort": "medium"`, v, api), 1)
+			r, err := loader.Decode(t.Context(), strings.NewReader(raw))
+			if v != 3 || api == "other" {
+				if err == nil {
+					t.Fatalf("v%d unexpectedly accepted %s", v, api)
+				}
+			} else if err != nil || r.Config.OpenAIAPI != api || r.Config.ReasoningEffort != "medium" {
+				t.Fatalf("v3 %s decoding failed: %s %s %v", api, r.Config.OpenAIAPI, r.Config.ReasoningEffort, err)
+			}
+		}
+	}
 }

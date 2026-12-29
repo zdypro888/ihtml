@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"time"
 
@@ -19,7 +18,9 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	"github.com/zdypro888/ihtml"
+	einoengine "github.com/zdypro888/ihtml/agent/eino"
 	"github.com/zdypro888/ihtml/internal/nilcheck"
+	"github.com/zdypro888/ihtml/modelcap"
 )
 
 const (
@@ -48,7 +49,25 @@ func newChatModel(ctx context.Context, cfg Config) (einoModel.ToolCallingChatMod
 	}
 }
 
+func incompatibleChatTools(cfg Config) bool {
+	profile := modelcap.OpenAI(cfg.Model)
+	return profile.RequiresResponsesTools && profile.API(cfg.OpenAIAPI) == modelcap.ChatCompletions
+}
+
 func newOpenAIChatModel(ctx context.Context, cfg Config) (einoModel.ToolCallingChatModel, error) {
+	profile := modelcap.OpenAI(cfg.Model)
+	temperature, temperatureSet := effectiveTemperature(cfg)
+	if profile.API(cfg.OpenAIAPI) == modelcap.Responses {
+		// Reuse only the adapter. The chat backend still owns UI tools, budgets,
+		// bounded HTTP reads, confirmation and its single per-session runner.
+		opts := einoengine.Config{Provider: ProviderOpenAI, Model: cfg.Model, APIKey: cfg.APIKey, BaseURL: cfg.BaseURL,
+			HTTPClient: newProviderHTTPClient(cfg.BaseURL, cfg.RequestTimeout, nil, cfg.MaxProviderResponseBytes),
+			OpenAIAPI:  modelcap.Responses, AllowLocalResponses: cfg.APIKey == "", ReasoningEffort: cfg.ReasoningEffort, MaxCompletionTokens: cfg.MaxTokens}
+		if temperatureSet {
+			opts.TemperatureOverride = &temperature
+		}
+		return einoengine.NewChatModel(ctx, opts)
+	}
 	chatCfg := &openai.ChatModelConfig{
 		APIKey:     cfg.APIKey,
 		BaseURL:    strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"),
@@ -57,10 +76,16 @@ func newOpenAIChatModel(ctx context.Context, cfg Config) (einoModel.ToolCallingC
 	}
 	if cfg.MaxTokens > 0 {
 		maxTokens := cfg.MaxTokens
-		chatCfg.MaxTokens = &maxTokens
+		if cfg.ReasoningEffort != "" || profile.MinimumEffort != "" {
+			chatCfg.MaxCompletionTokens = &maxTokens
+		} else {
+			chatCfg.MaxTokens = &maxTokens
+		}
 	}
-	temperature, temperatureSet := effectiveTemperature(cfg)
-	if temperatureSet {
+	if cfg.ReasoningEffort != "" {
+		chatCfg.ReasoningEffort = openai.ReasoningEffortLevel(profile.Effort(cfg.ReasoningEffort))
+	}
+	if temperatureSet && !profile.OmitTemperature {
 		temp := temperature
 		chatCfg.Temperature = &temp
 	}
@@ -346,18 +371,24 @@ func (b *Backend) Models(ctx context.Context) (ihtml.ChatModels, error) {
 	if !out.ModelReady || !b.cfg.AllowModelSelect || strings.TrimSpace(b.cfg.Provider) != ProviderOpenAI {
 		return out, nil
 	}
-	models, err := listLoadedModels(ctx, b.cfg)
-	if err != nil || len(models) == 0 {
-		if models, err = listOpenAIModels(ctx, b.cfg); err != nil {
-			// 模型发现失败不算致命: 让前端手填模型名。
-			return out, nil
-		}
+	// Keep the configured model, even if a partial catalog or gateway alias
+	// omits it. The first entry could be an embedding or transcription model.
+	var models []string
+	base, _ := url.Parse(b.cfg.BaseURL)
+	if base == nil || !strings.EqualFold(base.Hostname(), "api.openai.com") {
+		models, _ = listLoadedModels(ctx, b.cfg)
 	}
-	out.Models = models
-	// 只有显式允许终端选模型时才让前端回退到目录首项。选择器关闭时，
-	// CurrentModel 始终保持服务端配置，客户端不能借模型发现结果覆盖它。
-	if b.cfg.AllowModelSelect && len(models) > 0 && !slices.Contains(models, out.CurrentModel) {
-		out.CurrentModel = models[0]
+	if len(models) == 0 {
+		models, _ = listOpenAIModels(ctx, b.cfg)
+	}
+	seen := map[string]bool{}
+	for _, name := range models {
+		name, err := normalizeModel(name)
+		if err != nil || name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		out.Models = append(out.Models, name)
 	}
 	return out, nil
 }

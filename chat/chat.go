@@ -42,11 +42,15 @@ type Config struct {
 	// agent/eino.NewChatModel with Responses). Agent, budgets, UI tools and
 	// confirmation still belong to this Backend; do not create a second Agent.
 	ModelFactory func(context.Context, Config) (einoModel.ToolCallingChatModel, error)
-	Provider     string // openai / claude, 必填
-	BaseURL      string // API 根地址, 必填(如 https://api.openai.com/v1)
-	APIKey       string // OpenAI Bearer 或 Anthropic x-api-key；本地网关可留空
-	AuthToken    string // Anthropic Authorization Bearer；仅 claude provider 使用
-	Model        string // 默认模型；仅 AllowModelSelect=true 时允许前端另选
+	// OpenAIAPI selects auto (default), chat_completions, or responses.
+	// ModelFactory takes precedence. Resolve this after runtime overrides.
+	OpenAIAPI       string
+	ReasoningEffort string
+	Provider        string // openai / claude, 必填
+	BaseURL         string // API 根地址, 必填(如 https://api.openai.com/v1)
+	APIKey          string // OpenAI Bearer 或 Anthropic x-api-key；本地网关可留空
+	AuthToken       string // Anthropic Authorization Bearer；仅 claude provider 使用
+	Model           string // 默认模型；仅 AllowModelSelect=true 时允许前端另选
 
 	Stream         bool          // 流式输出, 建议 true
 	Thinking       bool          // 透出思考过程(需模型支持 reasoning)
@@ -524,6 +528,7 @@ type session struct {
 	approvalEvents         int
 
 	sessionID       string
+	historyPin      string // genInput moves this pin only between serialized turns
 	capabilityScope string
 	store           adk.SessionEventStore[*schema.Message]
 	inspect         *inspectBroker
@@ -675,7 +680,7 @@ func (s *session) completeShutdown() {
 	if s.backend != nil {
 		s.backend.releaseSessionOwner(s)
 		if s.backend.history != nil {
-			s.backend.history.release(s.sessionID)
+			s.backend.history.release(s.pinnedHistoryID())
 		}
 	}
 	if s.shutdownDone != nil {
@@ -710,8 +715,7 @@ func (s *session) newEmitter(runID, turnID string) func(ihtml.ChatStreamEvent) e
 	}
 }
 
-func (s *session) enqueueTurn(parent context.Context, ev *ihtml.ChatClientEvent) (returnErr error) {
-	epoch := s.snapshotWorkEpoch()
+func (s *session) enqueueTurn(parent, connection context.Context, ev *ihtml.ChatClientEvent, epoch uint64) (returnErr error) {
 	runID := fmt.Sprintf("ai_%d", time.Now().UnixNano())
 	cfg := s.backend.cfg
 	mode, modeErr := selectAgentMode(cfg, ev.AgentMode)
@@ -800,6 +804,9 @@ func (s *session) enqueueTurn(parent context.Context, ev *ihtml.ChatClientEvent)
 	if err := emit(ihtml.ChatStreamEvent{Type: "assistant_status", Status: "正在连接模型。", ModelReady: true}); err != nil {
 		return err
 	}
+	if cfg.ModelFactory == nil && cfg.Provider == ProviderOpenAI && toolsEnabled && incompatibleChatTools(cfg) {
+		return emit(ihtml.ChatStreamEvent{Type: ihtml.ChatStreamTurnError, Error: "当前模型需要 Responses 工具调用，请将 openai_api 设为 auto 或 responses。", ModelReady: true})
+	}
 	chatModel, err := newChatModel(parent, cfg)
 	if err != nil {
 		return emit(ihtml.ChatStreamEvent{Type: "turn_error", Error: userFacingError(err), ModelReady: true})
@@ -834,7 +841,14 @@ func (s *session) enqueueTurn(parent context.Context, ev *ihtml.ChatClientEvent)
 		toolsEnabled: toolsEnabled,
 		observation:  observation,
 	}
-	if err := s.queueTurnAtEpoch(parent, item, epoch); err != nil {
+	// The build context ends as soon as this method returns. The runner
+	// must instead follow the WebSocket lifetime. An explicit cancel during
+	// a slow build still wins via the epoch captured at dequeue, under lock.
+	if parent.Err() != nil {
+		observation.fail(TurnFailureCanceled)
+		return errTurnSuperseded
+	}
+	if err := s.queueTurnAtEpoch(connection, item, epoch); err != nil {
 		if errors.Is(err, errTurnSuperseded) {
 			observation.fail(TurnFailureCanceled)
 			return nil
@@ -928,7 +942,7 @@ func (s *session) startLoopLocked(parent context.Context) *adk.TurnLoop[*turnIte
 		PrepareAgent:  s.prepareAgent,
 		OnAgentEvents: s.onAgentEvents,
 		SessionID:     s.sessionID,
-		SessionStore:  s.store,
+		SessionStore:  turnHistoryStore{s.store},
 	})
 	done := make(chan struct{})
 	s.loop = loop
@@ -1023,7 +1037,7 @@ func (s *session) genInput(ctx context.Context, _ *adk.TurnLoop[*turnItem, *sche
 		runCtx, item.runCancel = context.WithTimeout(ctx, item.cfg.RequestTimeout)
 	}
 	return &adk.GenInputResult[*turnItem, *schema.Message]{
-		RunCtx: runCtx,
+		RunCtx: s.historyContext(runCtx, item.cfg),
 		Input: &adk.TypedAgentInput[*schema.Message]{
 			Messages:        []*schema.Message{item.current},
 			EnableStreaming: item.cfg.Stream,

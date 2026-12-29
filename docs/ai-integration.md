@@ -42,7 +42,7 @@ engine, err := einoengine.New(context.Background(), einoengine.Config{
     Provider: einoengine.ProviderOpenAI,
     OpenAIAPI: "responses",
     APIKey: os.Getenv("OPENAI_API_KEY"), // 仅由宿主显式读取，不写入源码/日志
-    Model: "gpt-6.1-sol", // 使用账户可用的 API model ID，不是 UI 显示名
+    Model: "gpt-6.3-astra", // 使用账户可用的 API model ID，不是 UI 显示名
     ReasoningEffort: "medium",
     MaxCompletionTokens: 8192, MaxTurns: 32, TimeoutMS: 120000,
     AgentName: "orders", SessionNamespace: "orders:assistant:v1",
@@ -54,6 +54,16 @@ result, err := engine.RunTurn(ctx, &agent.TurnRequest{
     OnDelta: func(snapshot string) { /* 累积快照，不是增量片段 */ },
 })
 ```
+
+`chat.Config` 和 `einoengine.Config` 都接受 `OpenAIAPI` 与 `ReasoningEffort`。
+空协议或 `auto` 在本轮有效模型确定后选择协议。`modelcap.OpenAI` 对已知模型和有效日期快照应用约束，保留自定义别名。
+例如 `gpt-6.3-astra` 的工具走 Responses，显式请求 `none` 或 `minimal` 时使用 `low`；正常的 `medium` 保持不变。
+显式锁定 Chat Completions 与模型的工具要求冲突时，会在发送请求前报错。模型目录仅供选择，缺少默认模型时请由用户指定。
+独立聊天直接使用 `chat.NewChecked` 就可以走 Responses。`ModelFactory` 仍可覆盖内置实现。
+在配置文件中请用 `schema_version: 3` 并在 AI 节顶层设置 `openai_api` 和 `reasoning_effort`，旧配置无须改动。
+升级前处理完待审批任务。SDK 运行时的私有会话键包含提供商、端点、模型和协议，升级后首次运行会分配新键。
+宿主保留可见历史，旧引擎的审批检查点不可跨键复用。切换模型时给新请求传入宿主允许的历史。
+独立聊天用同一个连接执行连续回合，按有效模型隔离工作记录。模型切回时可以继续该模型在存储期限内的记录。
 
 `NewChatModel` 单独暴露相同 transport，供已经拥有 Eino Agent 的项目使用。
 Chat Completions 用 `OpenAIAPI: "chat_completions"`；Claude 用

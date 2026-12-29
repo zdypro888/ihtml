@@ -51,6 +51,19 @@ func (c Config) Validate() error {
 		return configError("Provider", "must be chat.ProviderOpenAI or chat.ProviderClaude")
 	}
 
+	if (c.OpenAIAPI != "" || c.ReasoningEffort != "") && provider != ProviderOpenAI {
+		return configError("OpenAIAPI", "OpenAI protocol and effort require provider openai")
+	}
+	switch c.OpenAIAPI {
+	case "", "auto", "chat_completions", "responses":
+	default:
+		return configError("OpenAIAPI", "must be auto, chat_completions or responses")
+	}
+	switch c.ReasoningEffort {
+	case "", "none", "minimal", "low", "medium", "high", "xhigh", "max":
+	default:
+		return configError("ReasoningEffort", "unsupported reasoning effort")
+	}
 	_, _, err := validateProviderBaseURL(c.BaseURL)
 	if err != nil {
 		return configError("BaseURL", err.Error())

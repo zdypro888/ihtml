@@ -286,7 +286,7 @@ go run ./example -config example/ihtml.local.json
 }
 ```
 
-密钥文件必须是绝对路径、普通非符号链接文件，Unix 权限为 `0600` 或 `0400`。配置采用严格 JSON：限制 64 KiB、拒绝未知字段/重复键/尾随文档，并在监听端口前校验 Provider、HTTPS BaseURL、模型、认证、Thinking、Deep 预算与超时；显式配置无效会终止启动，绝不会静默降级到模拟助手。当前 AI schema 是 v2，loader 仍严格读取旧 v1 文档并补上安全默认值；运行时资源上限、模型重试、工具发现/额度、会话 namespace 等新增字段只属于 v2，使用这些字段时必须把 `schema_version` 升为 `2`，不会在 v1 下被悄悄接受。`IHTML_AI_DISABLED=1` 可作为紧急熔断。
+密钥文件必须是绝对路径、普通非符号链接文件，Unix 权限为 `0600` 或 `0400`。配置采用严格 JSON：限制 64 KiB、拒绝未知字段/重复键/尾随文档，并在监听端口前校验 Provider、HTTPS BaseURL、模型、认证、Thinking、Deep 预算与超时；显式配置无效会终止启动，绝不会静默降级到模拟助手。当前 AI schema 是 v3。v1 和 v2 继续按各自的字段集严格读取。v2 引入资源上限、模型重试、工具额度和会话 namespace。v3 在 AI section 顶层增加 `openai_api`（`auto`、`responses` 或 `chat_completions`）和 `reasoning_effort`。只在 OpenAI Provider 使用这两个字段。普通对话可设为 `medium`，短请求的最低推理档由 `modelcap` 根据实际模型决定。`IHTML_AI_DISABLED=1` 可作为紧急熔断。
 
 这套加载能力不是 example 私有代码。第三方宿主可直接导入 `github.com/zdypro888/ihtml/chat/config`：
 

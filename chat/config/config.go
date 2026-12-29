@@ -31,7 +31,7 @@ import (
 
 const (
 	// CurrentSchemaVersion is the latest supported AI configuration schema.
-	CurrentSchemaVersion = 2
+	CurrentSchemaVersion = 3
 	// MaxDocumentBytes bounds both standalone and embedded AI documents.
 	MaxDocumentBytes   = 64 << 10
 	maxSecretBytes     = 16 << 10
@@ -235,17 +235,19 @@ func (l *Loader) DecodeSection(ctx context.Context, raw json.RawMessage) (Result
 		}
 		return ensureJSONEOF(dec)
 	}
-	var rawConfig aiFileConfig
+	var rawConfig aiFileConfigV3
 	var decodeErr error
 	switch version.SchemaVersion {
 	case 1:
 		var legacy aiFileConfigV1
 		decodeErr = decodeStrict(&legacy)
-		rawConfig = legacy.current()
+		rawConfig.aiFileConfig = legacy.current()
+	case 2:
+		decodeErr = decodeStrict(&rawConfig.aiFileConfig)
 	case CurrentSchemaVersion:
 		decodeErr = decodeStrict(&rawConfig)
 	default:
-		return Result{}, configError(ErrorUnsupportedVersion, "ai.schema_version", fmt.Sprintf("version %d is not supported; expected 1 or %d", version.SchemaVersion, CurrentSchemaVersion), nil)
+		return Result{}, configError(ErrorUnsupportedVersion, "ai.schema_version", fmt.Sprintf("version %d is not supported; expected 1, 2 or %d", version.SchemaVersion, CurrentSchemaVersion), nil)
 	}
 	if decodeErr != nil {
 		kind := ErrorSyntax
@@ -271,6 +273,13 @@ func (l *Loader) LoadFile(ctx context.Context, path string) (Result, error) {
 		return Result{}, configError(ErrorValidation, "$", "cannot read configuration file", err)
 	}
 	return l.Decode(ctx, bytes.NewReader(data))
+}
+
+// Embed the frozen v2 shape so older documents cannot silently opt in.
+type aiFileConfigV3 struct {
+	aiFileConfig
+	OpenAIAPI       string `json:"openai_api"`
+	ReasoningEffort string `json:"reasoning_effort"`
 }
 
 type aiFileConfig struct {
@@ -418,7 +427,7 @@ type historyFileConfig struct {
 	TTL               string `json:"ttl"`
 }
 
-func (l *Loader) resolve(ctx context.Context, raw aiFileConfig) (Result, error) {
+func (l *Loader) resolve(ctx context.Context, raw aiFileConfigV3) (Result, error) {
 	if raw.Enabled == nil {
 		return Result{}, validation("ai.enabled", "must be explicitly set")
 	}
@@ -633,6 +642,8 @@ func (l *Loader) resolve(ctx context.Context, raw aiFileConfig) (Result, error) 
 
 	cfg := chat.Config{
 		Provider:                    provider,
+		OpenAIAPI:                   strings.TrimSpace(raw.OpenAIAPI),
+		ReasoningEffort:             strings.TrimSpace(raw.ReasoningEffort),
 		BaseURL:                     strings.TrimRight(baseURL.String(), "/"),
 		APIKey:                      apiKey,
 		AuthToken:                   authToken,

@@ -196,10 +196,11 @@ func (s *session) drainUserMessages() {
 		s.pendingIngress = s.pendingIngress[1:]
 		buildCtx, buildCancel := context.WithCancel(pending.parent)
 		s.ingressActiveCancel = buildCancel
+		epoch := s.workEpoch
 		s.workMu.Unlock()
 
 		if buildCtx.Err() == nil {
-			s.runUserMessageBuild(buildCtx, &pending.event)
+			s.runUserMessageBuild(buildCtx, pending.parent, &pending.event, epoch)
 		}
 		buildCancel()
 		s.workMu.Lock()
@@ -212,7 +213,7 @@ func (s *session) drainUserMessages() {
 // Backend-wide operation slot for the complete build. In particular, an
 // inventory Service that ignores cancellation keeps the owner lease and its
 // capacity slot until it actually returns.
-func (s *session) runUserMessageBuild(ctx context.Context, ev *ihtml.ChatClientEvent) {
+func (s *session) runUserMessageBuild(ctx, connection context.Context, ev *ihtml.ChatClientEvent, epoch uint64) {
 	done, err := s.tryBeginOperation()
 	if err != nil {
 		if ctx.Err() == nil {
@@ -226,7 +227,7 @@ func (s *session) runUserMessageBuild(ctx context.Context, ev *ihtml.ChatClientE
 			_ = s.emit(ihtml.ChatStreamEvent{Type: "turn_error", Error: "对话初始化失败，请稍后重试。", ModelReady: true})
 		}
 	}()
-	if err := s.enqueueTurn(ctx, ev); err != nil && ctx.Err() == nil && err != errTurnSuperseded {
+	if err := s.enqueueTurn(ctx, connection, ev, epoch); err != nil && ctx.Err() == nil && err != errTurnSuperseded {
 		_ = s.emit(ihtml.ChatStreamEvent{Type: "turn_error", Error: userFacingError(err), ModelReady: true})
 	}
 }

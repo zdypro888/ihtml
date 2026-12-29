@@ -14,6 +14,7 @@ import (
 	"github.com/openai/openai-go/v3/option"
 	"github.com/openai/openai-go/v3/packages/param"
 	"github.com/openai/openai-go/v3/responses"
+	"github.com/zdypro888/ihtml/modelcap"
 )
 
 const responsesItemsKey = "nbco_responses_output_items"
@@ -38,6 +39,9 @@ func newResponsesChatModel(cfg Config) *responsesChatModel {
 		// Agent retries already own the tool replay and rollback boundary.
 		option.WithMaxRetries(0),
 	}
+	if cfg.AllowLocalResponses && cfg.APIKey == "" {
+		opts = append(opts, option.WithHeaderDel("Authorization"))
+	}
 	base := strings.TrimSpace(cfg.BaseURL)
 	if base == "" {
 		base = "https://api.openai.com/v1"
@@ -50,13 +54,6 @@ func (m *responsesChatModel) WithTools(tools []*schema.ToolInfo) (einomodel.Tool
 	clone := *m
 	clone.tools = append([]*schema.ToolInfo(nil), tools...)
 	return &clone, nil
-}
-
-func responsesMinimumEffort(model string) string {
-	if strings.HasPrefix(model, "gpt-6.1-sol") || strings.HasPrefix(model, "gpt-6-astra") {
-		return "low"
-	}
-	return "none"
 }
 
 func (m *responsesChatModel) request(input []*schema.Message, opts ...einomodel.Option) (responses.ResponseNewParams, error) {
@@ -91,12 +88,12 @@ func (m *responsesChatModel) request(input []*schema.Message, opts ...einomodel.
 	if budget > 0 {
 		body["max_output_tokens"] = budget
 	}
+	profile := modelcap.OpenAI(model)
 	effort := strings.TrimSpace(m.cfg.ReasoningEffort)
 	if call.DisableReasoning {
-		effort = responsesMinimumEffort(model)
-	} else if responsesMinimumEffort(model) == "low" && (effort == "none" || effort == "minimal") {
-		effort = "low"
+		effort = "none"
 	}
+	effort = profile.Effort(effort)
 	if effort != "" || m.cfg.ReasoningSummary != "" {
 		reasoning := map[string]any{}
 		if effort != "" {
@@ -110,12 +107,12 @@ func (m *responsesChatModel) request(input []*schema.Message, opts ...einomodel.
 	if call.JSONOutput {
 		body["text"] = map[string]any{"format": map[string]any{"type": "json_object"}}
 	}
-	temperature := m.cfg.Temperature
+	temperature := m.cfg.temperature()
 	if common.Temperature != nil {
-		temperature = *common.Temperature
+		temperature = common.Temperature
 	}
-	if temperature > 0 && responsesMinimumEffort(model) != "low" {
-		body["temperature"] = temperature
+	if temperature != nil && !profile.OmitTemperature {
+		body["temperature"] = *temperature
 	}
 	tools := make([]any, 0, len(common.Tools))
 	for _, tool := range common.Tools {

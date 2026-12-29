@@ -45,7 +45,7 @@ func sessionCapabilityFingerprint(cfg Config, access ihtml.Access, apis []ihtml.
 		SessionNamespace           string          `json:"session_namespace"`
 		SessionCapabilityVersion   string          `json:"session_capability_version"`
 		ReadOnly                   bool            `json:"read_only"`
-		Provider                   string          `json:"provider"`
+		ModelScope                 string          `json:"model_scope"`
 		SystemPrompt               string          `json:"system_prompt"`
 		ConfirmWrites              bool            `json:"confirm_writes"`
 		AllowUnconfirmedItemWrites bool            `json:"allow_unconfirmed_item_writes"`
@@ -56,7 +56,7 @@ func sessionCapabilityFingerprint(cfg Config, access ihtml.Access, apis []ihtml.
 	}{
 		SessionNamespace:         strings.TrimSpace(cfg.SessionNamespace),
 		SessionCapabilityVersion: strings.TrimSpace(cfg.SessionCapabilityVersion),
-		ReadOnly:                 access.ReadOnly, Provider: strings.TrimSpace(cfg.Provider),
+		ReadOnly:                 access.ReadOnly, ModelScope: historyModelScope(cfg),
 		SystemPrompt: cfg.SystemPrompt, ConfirmWrites: cfg.ConfirmWrites,
 		AllowUnconfirmedItemWrites: cfg.AllowUnconfirmedItemWrites,
 		ProbeBaseURL:               strings.TrimSpace(cfg.ProbeBaseURL),

@@ -6408,9 +6408,11 @@
           if (info.model_select) {
             try { saved = localStorage.getItem(storageKey('model')) || ''; } catch { /* 忽略 */ }
           }
+          // Discovery is advisory. Never turn a directory entry into a user
+          // choice, even if the configured model is missing from that list.
           const preferred = saved && (!models.length || models.includes(saved))
             ? saved
-            : (info.current_model || models[0] || saved);
+            : (info.current_model || '');
           modelInput.value = preferred || '';
           this.saveModel(modelInput.value.trim());
           let savedMode = '';

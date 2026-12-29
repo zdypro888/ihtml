@@ -36,6 +36,7 @@ import (
 
 	ai "github.com/zdypro888/ihtml/agent"
 	"github.com/zdypro888/ihtml/agent/internal/textfmt"
+	"github.com/zdypro888/ihtml/modelcap"
 )
 
 // Engine 持有一个已初始化的 ChatModel；Agent 按轮次构建（工具集因用户而异）。
@@ -62,6 +63,7 @@ func New(ctx context.Context, cfg Config, opts ...Option) (*Engine, error) {
 	if err := validateConfig(cfg); err != nil {
 		return nil, err
 	}
+	cfg.TemperatureOverride = cfg.temperature()
 	if cfg.SessionNamespace == "" {
 		cfg.SessionNamespace = "ihtml:agent"
 	}
@@ -97,6 +99,7 @@ func New(ctx context.Context, cfg Config, opts ...Option) (*Engine, error) {
 }
 
 func newChatModel(ctx context.Context, cfg Config) (einomodel.ToolCallingChatModel, error) {
+	cfg.Model = strings.TrimSpace(cfg.Model)
 	if strings.TrimSpace(cfg.BaseURL) == "" {
 		cfg.BaseURL = "https://api.openai.com/v1"
 		if cfg.Provider == ProviderClaude {
@@ -115,13 +118,10 @@ func newChatModel(ctx context.Context, cfg Config) (einomodel.ToolCallingChatMod
 		if base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"); base != "" {
 			c.BaseURL = &base
 		}
-		if cfg.Temperature > 0 {
-			t := cfg.Temperature
-			c.Temperature = &t
-		}
+		c.Temperature = cfg.temperature()
 		return claude.NewChatModel(ctx, c)
 	case ProviderOpenAI:
-		if cfg.OpenAIAPI == "responses" {
+		if cfg.usesResponses(cfg.Model) {
 			return newResponsesChatModel(cfg), nil
 		}
 		c := &openai.ChatModelConfig{
@@ -138,12 +138,12 @@ func newChatModel(ctx context.Context, cfg Config) (einomodel.ToolCallingChatMod
 			mt := cfg.MaxTokens
 			c.MaxTokens = &mt
 		}
-		if effort := strings.TrimSpace(cfg.ReasoningEffort); effort != "" {
+		profile := modelcap.OpenAI(cfg.Model)
+		if effort := profile.Effort(strings.TrimSpace(cfg.ReasoningEffort)); effort != "" {
 			c.ReasoningEffort = openai.ReasoningEffortLevel(effort)
 		}
-		if cfg.Temperature > 0 {
-			t := cfg.Temperature
-			c.Temperature = &t
+		if !profile.OmitTemperature {
+			c.Temperature = cfg.temperature()
 		}
 		return openai.NewChatModel(ctx, c)
 	default:
@@ -193,14 +193,10 @@ func (e *Engine) RunTurn(ctx context.Context, req *ai.TurnRequest) (turnResult *
 		}
 
 	}
-	// Terra 的 Chat Completions 仅供普通文本；带工具的 Agent 必须显式走 Responses。
-	// 提前拒绝错误配置，不能等到第一个工具调用时才以不透明的供应商错误中断。
-	modelName := strings.TrimSpace(e.cfg.Model)
-	if strings.TrimSpace(req.Model) != "" {
-		modelName = strings.TrimSpace(req.Model)
-	}
-	if e.cfg.Provider == ProviderOpenAI && strings.HasPrefix(modelName, "gpt-6.1-terra") && e.cfg.OpenAIAPI != "responses" && (len(req.Tools) > 0 || len(req.Skills) > 0 || mode == ai.TurnModeDeep && req.Tasks != nil && !req.DisableTools) {
-		return nil, errors.New("gpt-6.1-terra tool calling requires openai_api=responses")
+	modelName := e.cfg.modelName(req.Model)
+	usesTools := len(req.Tools) > 0 || len(req.Skills) > 0 || mode == ai.TurnModeDeep && !req.DisableTools && (req.Tasks != nil || e.cfg.EnableWriteTodos || e.cfg.EnableGeneralSubAgent)
+	if e.cfg.Provider == ProviderOpenAI && usesTools && modelcap.OpenAI(modelName).RequiresResponsesTools && !e.cfg.usesResponses(modelName) {
+		return nil, fmt.Errorf("%s tool calling requires openai_api=responses", modelName)
 	}
 	model, err := e.modelFor(ctx, req.Model)
 	if err != nil {
@@ -342,8 +338,8 @@ func (e *Engine) RunTurn(ctx context.Context, req *ai.TurnRequest) (turnResult *
 		approvalArguments = toolScope.approvalArguments
 		toolMetadata = toolScope.metadata
 	}
-	runOptions := turnRunOptions(e.cfg.Provider, req)
-	if e.cfg.Provider == ProviderOpenAI && e.cfg.OpenAIAPI == "responses" {
+	runOptions := turnRunOptions(e.cfg.Provider, modelName, req)
+	if e.cfg.usesResponses(req.Model) {
 		var options []einomodel.Option
 		if req.MaxOutputTokens > 0 {
 			options = append(options, einomodel.WithMaxTokens(req.MaxOutputTokens))
@@ -406,7 +402,7 @@ func (e *Engine) RunTurn(ctx context.Context, req *ai.TurnRequest) (turnResult *
 	return result, err
 }
 
-func turnRunOptions(provider string, req *ai.TurnRequest) []adk.AgentRunOption {
+func turnRunOptions(provider, model string, req *ai.TurnRequest) []adk.AgentRunOption {
 	if req == nil {
 		return nil
 	}
@@ -421,7 +417,7 @@ func turnRunOptions(provider string, req *ai.TurnRequest) []adk.AgentRunOption {
 	if provider == ProviderOpenAI {
 		extra := map[string]any{}
 		if req.Reasoning == ai.ReasoningDisabled {
-			options = append(options, openai.WithReasoningEffort(openai.ReasoningEffortLevel("none")))
+			options = append(options, openai.WithReasoningEffort(openai.ReasoningEffortLevel(modelcap.OpenAI(model).Effort("none"))))
 		}
 		if req.JSONOutput {
 			extra["response_format"] = map[string]any{"type": "json_object"}
@@ -653,13 +649,13 @@ func (e *Engine) newDeepAgent(
 		// 摘要是受控上下文变换，不再进行业务推理或调用工具；使用 Eino 原生 ModelOptions，
 		// 避免把主 Agent 的高推理预算和工具选择带入压缩请求，造成长时间无可见进度。
 		summaryOptions := []einomodel.Option{einomodel.WithToolChoice(schema.ToolChoiceForbidden)}
-		if e.cfg.Provider == ProviderOpenAI && e.cfg.OpenAIAPI != "responses" {
+		if e.cfg.Provider == ProviderOpenAI && !e.cfg.usesResponses(req.Model) {
 			// Chat Completions 的推理预算使用 max_completion_tokens，不能同时发送 max_tokens。
 			summaryOptions = append(summaryOptions, einomodel.WithMaxTokens(0), openai.WithMaxCompletionTokens(min(4096, e.outputTokenLimit())))
 		} else {
 			summaryOptions = append(summaryOptions, einomodel.WithMaxTokens(min(4096, e.outputTokenLimit())))
 		}
-		if e.cfg.Provider == ProviderOpenAI && e.cfg.OpenAIAPI == "responses" {
+		if e.cfg.usesResponses(req.Model) {
 			summaryOptions = append(summaryOptions, einomodel.WrapImplSpecificOptFn(func(o *responsesCallOptions) { o.DisableReasoning = true }))
 		}
 		summaryMiddleware, err := summarization.New(ctx, &summarization.Config{
@@ -796,13 +792,21 @@ func (e *Engine) engineSessionID(req *ai.TurnRequest) string {
 	if namespace == "" {
 		namespace = "eino:chat"
 	}
+	// Provider replay items and approval checkpoints belong to the exact
+	// model and wire protocol. User-visible history is owned by the host.
+	model := e.cfg.modelName(req.Model)
+	api := ""
+	if e.cfg.Provider == ProviderOpenAI {
+		api = modelcap.OpenAI(model).API(e.cfg.OpenAIAPI)
+	}
+	scope, _ := json.Marshal([]string{req.SessionCapability, e.cfg.Provider, strings.TrimRight(strings.TrimSpace(e.cfg.BaseURL), "/"), api, model})
 	if req.Mode == ai.TurnModeOneShot && req.EngineSession != "" {
-		prefix := namespace + ":" + req.SessionID + ":" + scopeFingerprint(req.SessionCapability) + "-"
+		prefix := namespace + ":" + req.SessionID + ":" + scopeFingerprint(string(scope)) + "-"
 		if strings.HasPrefix(req.EngineSession, prefix) {
 			return req.EngineSession
 		}
 	}
-	fingerprint := capabilityFingerprint(req.Tools, req.SessionCapability)
+	fingerprint := capabilityFingerprint(req.Tools, string(scope))
 	prefix := namespace + ":" + req.SessionID + ":" + fingerprint + ":"
 	if strings.HasPrefix(req.EngineSession, prefix) {
 		return req.EngineSession
