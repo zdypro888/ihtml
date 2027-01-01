@@ -72,9 +72,8 @@ type boundedSessionStore struct {
 }
 
 type historyEntry struct {
-	events     [][]byte
-	eventIDs   []string
-	eventKinds []adk.SessionEventKind
+	events     []historyRecord
+	offset     int // logical index of events[0], advanced on eviction
 	eventIDIdx map[string]int
 	bytes      int64
 	active     int
@@ -82,7 +81,7 @@ type historyEntry struct {
 	elem       *list.Element
 }
 
-type pendingHistoryEvent struct {
+type historyRecord struct {
 	id   string
 	kind adk.SessionEventKind
 	data []byte
@@ -122,153 +121,135 @@ func (s *boundedSessionStore) release(sessionID string) {
 	s.pruneSessionsLocked(now)
 }
 
-func (s *boundedSessionStore) AppendEvents(_ context.Context, sessionID string, events []*adk.SessionEvent[*schema.Message]) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	now := s.now()
-	s.pruneSessionsLocked(now)
-	entry := s.getOrCreateLocked(sessionID, now)
+func (s *boundedSessionStore) AppendEvents(ctx context.Context, sessionID string, events []*adk.SessionEvent[*schema.Message]) error {
+	if len(events) == 0 {
+		return nil
+	}
+	// Serialization can be expensive and does not need the shared LRU lock.
+	// A rejected batch must neither create a session nor change its recency.
 	seen := make(map[string]struct{}, len(events))
-	pending := make([]pendingHistoryEvent, 0, len(events))
+	pending := make([]historyRecord, 0, len(events))
 	for _, event := range events {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if event == nil || event.EventID == "" {
 			return adk.ErrInvalidEventID
 		}
-		if _, duplicate := seen[event.EventID]; duplicate {
+		if _, dup := seen[event.EventID]; dup {
 			return adk.ErrDuplicateEventID
 		}
 		seen[event.EventID] = struct{}{}
-		if _, duplicate := entry.eventIDIdx[event.EventID]; duplicate {
-			return adk.ErrDuplicateEventID
-		}
-		if err := adk.NormalizeSessionEventKind(event); err != nil {
+		envelope := *event
+		if err := adk.NormalizeSessionEventKind(&envelope); err != nil {
 			return err
 		}
-		data, err := s.serializer.Marshal(event)
+		data, err := s.serializer.Marshal(&envelope)
 		if err != nil {
 			return err
 		}
 		if s.limits.maxBytes > 0 && int64(len(data)) > s.limits.maxBytes {
 			return errHistoryEventTooLarge
 		}
-		pending = append(pending, pendingHistoryEvent{
-			id: event.EventID, kind: event.Kind, data: append([]byte(nil), data...),
-		})
+		pending = append(pending, historyRecord{id: envelope.EventID, kind: envelope.Kind, data: data})
 	}
-
-	for _, event := range pending {
-		entry.events = append(entry.events, event.data)
-		entry.eventIDs = append(entry.eventIDs, event.id)
-		entry.eventKinds = append(entry.eventKinds, event.kind)
-		entry.eventIDIdx[event.id] = len(entry.events) - 1
-		entry.bytes += int64(len(event.data))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	s.pruneEventsLocked(entry)
+	now := s.now()
+	s.pruneSessionsLocked(now)
+	entry := s.getOrCreateLocked(sessionID, now)
+	// Check the entire batch against the same snapshot before dropping any IDs.
+	for _, record := range pending {
+		if _, dup := entry.eventIDIdx[record.id]; dup {
+			return adk.ErrDuplicateEventID
+		}
+	}
+	for _, record := range pending {
+		entry.eventIDIdx[record.id] = entry.offset + len(entry.events)
+		entry.events = append(entry.events, record)
+		entry.bytes += int64(len(record.data))
+		s.pruneEventsLocked(entry)
+	}
 	s.touchLocked(entry, now)
 	s.pruneSessionsLocked(now)
 	return nil
 }
 
-func (s *boundedSessionStore) LoadEvents(_ context.Context, sessionID string, req *adk.LoadSessionEventsRequest) (*adk.LoadSessionEventsResult[*schema.Message], error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	now := s.now()
-	s.pruneSessionsLocked(now)
-	entry := s.getOrCreateLocked(sessionID, now)
-	s.touchLocked(entry, now)
+func (s *boundedSessionStore) LoadEvents(ctx context.Context, sessionID string, req *adk.LoadSessionEventsRequest) (*adk.LoadSessionEventsResult[*schema.Message], error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		req = &adk.LoadSessionEventsRequest{}
 	}
+	records, next, err := s.historyPage(sessionID, req)
+	if err != nil {
+		return nil, err
+	}
+	result := &adk.LoadSessionEventsResult[*schema.Message]{Events: make([]*adk.SessionEvent[*schema.Message], 0, len(records)), Next: next}
+	for _, record := range records {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		var event adk.SessionEvent[*schema.Message]
+		if err := s.serializer.Unmarshal(record.data, &event); err != nil {
+			return nil, err
+		}
+		if err := adk.NormalizeSessionEventKind(&event); err != nil {
+			return nil, err
+		}
+		if event.EventID != record.id || event.Kind != record.kind {
+			return nil, fmt.Errorf("chat: session event index mismatch for %q", record.id)
+		}
+		result.Events = append(result.Events, &event)
+	}
+	return result, nil
+}
+
+// Copy just the requested record headers under the lock. The serialized bytes
+// are immutable, so a concurrent eviction cannot change an in-flight page.
+func (s *boundedSessionStore) historyPage(sessionID string, req *adk.LoadSessionEventsRequest) ([]historyRecord, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	s.pruneSessionsLocked(now)
+	entry := s.sessions[sessionID]
+	if entry == nil {
+		if req.After != "" {
+			return nil, "", adk.ErrEventIDOutOfRange
+		}
+		return nil, "", nil
+	}
+	start, step := 0, 1
 	if req.Reverse {
-		return s.loadReverseLocked(entry, req)
+		start, step = len(entry.events)-1, -1
 	}
-	return s.loadForwardLocked(entry, req)
-}
-
-func (s *boundedSessionStore) loadForwardLocked(entry *historyEntry, req *adk.LoadSessionEventsRequest) (*adk.LoadSessionEventsResult[*schema.Message], error) {
-	start := 0
 	if req.After != "" {
 		pos, ok := entry.eventIDIdx[req.After]
 		if !ok {
-			return nil, adk.ErrEventIDOutOfRange
+			return nil, "", adk.ErrEventIDOutOfRange
 		}
-		start = pos + 1
+		start = pos - entry.offset + step
 	}
+	s.touchLocked(entry, now)
 	kinds := historyKindSet(req.Kinds)
-	out := make([]*adk.SessionEvent[*schema.Message], 0)
-	hasMore := false
-	for i := start; i < len(entry.events); i++ {
+	var page []historyRecord
+	for i := start; i >= 0 && i < len(entry.events); i += step {
+		record := entry.events[i]
 		if kinds != nil {
-			if _, ok := kinds[entry.eventKinds[i]]; !ok {
+			if _, ok := kinds[record.kind]; !ok {
 				continue
 			}
 		}
-		if req.Limit > 0 && len(out) >= req.Limit {
-			hasMore = true
-			break
+		if req.Limit > 0 && len(page) == req.Limit {
+			return page, page[len(page)-1].id, nil
 		}
-		event, err := s.decodeEventLocked(entry, i)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, event)
+		page = append(page, record)
 	}
-	next := ""
-	if hasMore && len(out) > 0 {
-		next = out[len(out)-1].EventID
-	}
-	return &adk.LoadSessionEventsResult[*schema.Message]{Events: out, Next: next}, nil
-}
-
-func (s *boundedSessionStore) loadReverseLocked(entry *historyEntry, req *adk.LoadSessionEventsRequest) (*adk.LoadSessionEventsResult[*schema.Message], error) {
-	end := len(entry.events)
-	if req.After != "" {
-		pos, ok := entry.eventIDIdx[req.After]
-		if !ok {
-			return nil, adk.ErrEventIDOutOfRange
-		}
-		end = pos
-	}
-	kinds := historyKindSet(req.Kinds)
-	out := make([]*adk.SessionEvent[*schema.Message], 0)
-	hasMore := false
-	for i := end - 1; i >= 0; i-- {
-		if kinds != nil {
-			if _, ok := kinds[entry.eventKinds[i]]; !ok {
-				continue
-			}
-		}
-		if req.Limit > 0 && len(out) >= req.Limit {
-			hasMore = true
-			break
-		}
-		event, err := s.decodeEventLocked(entry, i)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, event)
-	}
-	next := ""
-	if hasMore && len(out) > 0 {
-		next = out[len(out)-1].EventID
-	}
-	return &adk.LoadSessionEventsResult[*schema.Message]{Events: out, Next: next}, nil
-}
-
-func (s *boundedSessionStore) decodeEventLocked(entry *historyEntry, index int) (*adk.SessionEvent[*schema.Message], error) {
-	var event adk.SessionEvent[*schema.Message]
-	if err := s.serializer.Unmarshal(entry.events[index], &event); err != nil {
-		return nil, err
-	}
-	if err := adk.NormalizeSessionEventKind(&event); err != nil {
-		return nil, err
-	}
-	if event.EventID != entry.eventIDs[index] || event.Kind != entry.eventKinds[index] {
-		return nil, fmt.Errorf("chat: session event index mismatch for %q", entry.eventIDs[index])
-	}
-	return &event, nil
+	return page, "", nil
 }
 
 func (s *boundedSessionStore) getOrCreateLocked(sessionID string, now time.Time) *historyEntry {
@@ -291,27 +272,14 @@ func (s *boundedSessionStore) touchLocked(entry *historyEntry, now time.Time) {
 }
 
 func (s *boundedSessionStore) pruneEventsLocked(entry *historyEntry) {
-	drop := 0
-	bytes := entry.bytes
-	for drop < len(entry.events) {
-		overEvents := s.limits.maxEvents > 0 && len(entry.events)-drop > s.limits.maxEvents
-		overBytes := s.limits.maxBytes > 0 && bytes > s.limits.maxBytes
-		if !overEvents && !overBytes {
-			break
-		}
-		bytes -= int64(len(entry.events[drop]))
-		drop++
-	}
-	if drop == 0 {
-		return
-	}
-	entry.events = append([][]byte(nil), entry.events[drop:]...)
-	entry.eventIDs = append([]string(nil), entry.eventIDs[drop:]...)
-	entry.eventKinds = append([]adk.SessionEventKind(nil), entry.eventKinds[drop:]...)
-	entry.bytes = bytes
-	entry.eventIDIdx = make(map[string]int, len(entry.eventIDs))
-	for i, id := range entry.eventIDs {
-		entry.eventIDIdx[id] = i
+	for (s.limits.maxEvents > 0 && len(entry.events) > s.limits.maxEvents) ||
+		(s.limits.maxBytes > 0 && entry.bytes > s.limits.maxBytes) {
+		first := &entry.events[0]
+		entry.bytes -= int64(len(first.data))
+		delete(entry.eventIDIdx, first.id)
+		*first = historyRecord{}
+		entry.events = entry.events[1:]
+		entry.offset++
 	}
 }
 
@@ -320,7 +288,10 @@ func (s *boundedSessionStore) pruneSessionsLocked(now time.Time) {
 		for elem := s.lru.Back(); elem != nil; {
 			prev := elem.Prev()
 			entry := s.sessions[elem.Value.(string)]
-			if entry != nil && entry.active == 0 && now.Sub(entry.lastUsed) >= s.limits.idleTTL {
+			if now.Sub(entry.lastUsed) < s.limits.idleTTL {
+				break // all remaining entries were touched more recently
+			}
+			if entry.active == 0 {
 				s.removeEntryLocked(elem)
 			}
 			elem = prev
