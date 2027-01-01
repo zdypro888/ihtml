@@ -34,7 +34,9 @@ backend, err := chat.NewChecked(chat.Config{
 
 Fast 会把已完成工具的参数和模型可见结果记录在该模型的私有会话历史里，供后续追问参考。每轮最多保留 32 KiB 的工具记录，优先保留近期记录，单条过大时只标记省略。记录不作为新指令或待执行调用。使用自定义历史存储时需保留消息的 `Extra` 字段，并按业务要求设置访问权限与保留期限。
 
-Deep 和通用 Eino SDK 仍由 Eino 编排。收到工具提案后中断当前推理，由宿主执行工具并在下次推理中传入受控历史与结果，以支持子任务、工具发现和审批检查点。内置聊天不会自动重试整次 Codex 推理，避免重复执行工具。
+内置聊天的 Deep 模式和通用 Eino SDK 默认由 Eino 编排。收到工具提案后中断当前推理，由宿主执行工具并在下次推理中传入受控历史与结果，以支持子任务、工具发现和审批检查点。内置聊天不会自动重试整次 Codex 推理，避免重复执行工具。
+
+从 v0.8.3 起，Go 宿主可用 [`WithNativeCodexTools()`](../agent/eino/README.md) 在同一个 App Server 回合内连续调用已授权工具。该选项仅支持无状态、单代理的 Deep 请求，所有工具都要即时加载。需要持久会话、挂起审批或后台任务时，请保留默认编排方式。
 
 一次提问可能消耗多次订阅推理。Fast 模式每次回传工具结果前也会扣减本地 `MaxModelCallsPerTurn` 预算。此计数不代表订阅额度扣费次数。还可使用 `MaxToolCallsPerTurn`、`MaxTurnDuration` 和字节预算限制资源。App Server 不提供逐请求硬 token 上限。从 v0.8.1 起，Codex 的 Eino 适配器会在推理前拒绝非零的 `TurnRequest.MaxOutputTokens` 和 `model.WithMaxTokens`。提前结束的推理可能没有完整 token 用量。
 

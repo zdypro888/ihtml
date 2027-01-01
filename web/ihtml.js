@@ -49,7 +49,7 @@
  * For chat alone, load ihtml-chat.css and ihtml-chat.js. */
 (() => {
   'use strict';
-  const runtimeVersion = '0.8.2';
+  const runtimeVersion = '0.8.3';
   const doc = document;
   const lib = window.__ihtmlLib || { makeT: () => (k) => k, fmt: {}, util: {}, chart: {} };
   let instanceSeq = 0;

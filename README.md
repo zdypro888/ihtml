@@ -60,7 +60,7 @@ asynchronous cancellation lanes while sharing the execution-context primitive.
 | `ihtml/agent` | 与引擎无关的 Tool、TurnRequest、流式 Step、Usage 与 Engine 契约 |
 | `ihtml/mcp` | 面向外部客户端的 MCP 工具服务，支持宿主绑定的读取和写入提案 |
 | `ihtml/agent/codex` | 本机 Codex App Server 引擎，使用 ChatGPT 登录和隔离的动态工具 |
-| `ihtml/agent/eino` | 通用 Eino 执行循环、原生 Responses/Chat Completions/Claude 模型适配、动态工具与持久会话接口 |
+| [`ihtml/agent/eino`](agent/eino/README.md) | Eino 执行循环，支持 Codex、Responses、Chat Completions 和 Claude，提供动态工具、持久会话和结构化提取接口 |
 | `ihtml/assistant` | 将宿主的 `agent.Engine` 接到对话协议，宿主通过 PrepareTurn/CompleteTurn/ToolExecutionGuard 保留业务治理 |
 | `ihtml/uitools` | 受信 ScopedService 上的通用界面工具元数据、只读执行、写入准备与执行；宿主保留授权、确认、代码政策与审计 |
 | `ihtml/confirmation` | 可复用确认卡签名与一次性核销；绑定用户、会话和能力边界，确认与撤销共用原子边界，不代替业务授权 |
@@ -73,7 +73,7 @@ asynchronous cancellation lanes while sharing the execution-context primitive.
 
 旧的 `ihtml.New` / `chat.New` 为兼容保留；新集成推荐 `NewHandler` / `NewChecked`，让所有配置错误在开始监听前返回。公共协议字符串均有导出常量，模型能力响应带 `protocol_version`。当前仍处于 pre-v1 阶段；发布 v1 前会继续保持新增优先、破坏性调整集中并提供迁移说明。
 
-完整兼容约定见 [COMPATIBILITY.md](COMPATIBILITY.md)，版本变更见 [CHANGELOG.md](CHANGELOG.md)。许可证为 [MIT](LICENSE)，最低 Go 版本以 `go.mod` 为准，当前为 1.27.5。CI 同时验证模块最低版本与最新稳定版。当前版本为 `v0.8.2`。
+完整兼容约定见 [COMPATIBILITY.md](COMPATIBILITY.md)，版本变更见 [CHANGELOG.md](CHANGELOG.md)。许可证为 [MIT](LICENSE)，最低 Go 版本以 `go.mod` 为准，当前为 1.27.5。CI 同时验证模块最低版本与最新稳定版。当前版本为 `v0.8.3`。
 
 ### 独立 AI 助手与复用指南
 

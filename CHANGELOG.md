@@ -4,8 +4,17 @@ The Go module and web runtime share the same release version.
 
 ## Unreleased
 
-- Preserve exact numeric arguments when deduplicating Eino and native Codex
-  writes. Adjacent large IDs now execute separately, while equivalent decimal
+## 0.8.3 — 2027-01-01
+
+- Add `WithNativeCodexTools()` for stateless, single-agent Deep requests.
+  Codex can call multiple immediate tools in one App Server turn with the
+  same write guards as the default Eino loop. Hosts can pin the executable
+  with `Config.CodexBinary`.
+- Add `GenerateStructured` for Codex and Responses, with local schema
+  validation by default. The Responses-only `WebSearch` helper limits calls
+  and response size. Hosts verify search results and citations.
+- Preserve exact numeric arguments when deduplicating writes and executions.
+  Adjacent large IDs now execute separately, while equivalent decimal
   spellings still share one receipt.
 
 ## 0.8.2 — 2027-01-01

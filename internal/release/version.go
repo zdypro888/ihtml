@@ -3,4 +3,4 @@ package release
 
 // Version is used for UI assets and implementation handshakes. Protocol and
 // storage schema versions are maintained separately from the release.
-const Version = "0.8.2"
+const Version = "0.8.3"
