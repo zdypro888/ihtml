@@ -129,8 +129,18 @@ func TestNativeCodexContinuityAndExtraction(t *testing.T) {
 			if len(tools) != 2 || start["outputSchema"] != nil || start["effort"] != "medium" {
 				t.Error("incorrect tool set or budget")
 			}
-			for n, name := range []string{"edit", "inspect", "edit"} {
-				c.WriteJSON(obj{"id": n + 20, "method": "item/tool/call", "params": obj{"threadId": "t", "turnId": "u", "callId": fmt.Sprint(n), "tool": name, "arguments": obj{"index": 2}}})
+			// Both adjacent integer IDs must reach the host. Only the repeated
+			// edit of the second ID should reuse a receipt.
+			for n, call := range []struct {
+				name  string
+				index int64
+			}{
+				{"edit", 9007199254740992},
+				{"inspect", 2},
+				{"edit", 9007199254740993},
+				{"edit", 9007199254740993},
+			} {
+				c.WriteJSON(obj{"id": n + 20, "method": "item/tool/call", "params": obj{"threadId": "t", "turnId": "u", "callId": fmt.Sprint(n), "tool": call.name, "arguments": obj{"index": call.index}}})
 				var got struct {
 					ID     int
 					Result struct {
@@ -138,7 +148,8 @@ func TestNativeCodexContinuityAndExtraction(t *testing.T) {
 						ContentItems []struct{ Text string }
 					}
 				}
-				if err := c.ReadJSON(&got); err != nil || got.ID != n+20 || !got.Result.Success || len(got.Result.ContentItems) != 1 || !strings.Contains(got.Result.ContentItems[0].Text, "receipt") {
+				want := fmt.Sprintf("receipt %d", call.index)
+				if err := c.ReadJSON(&got); err != nil || got.ID != n+20 || !got.Result.Success || len(got.Result.ContentItems) != 1 || !strings.Contains(got.Result.ContentItems[0].Text, want) {
 					t.Errorf("call %d lost receipt or started a new turn: %v", n, err)
 					return
 				}
@@ -155,19 +166,29 @@ func TestNativeCodexContinuityAndExtraction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var keys []string
+	keys := make(map[string]bool)
 	for n := range 2 {
+		var edited []int64
 		var events []agent.Step
 		var delta string
 		makeTool := func(name, effect string) agent.Tool {
 			return agent.Tool{Name: name, LoadMode: agent.ToolLoadImmediate, Effect: effect, InputSchema: obj{"type": "object", "properties": obj{"index": obj{"type": "integer"}}}, Handler: func(ctx context.Context, args json.RawMessage) (string, error) {
-				if string(args) != `{"index":2}` {
-					t.Fatal("changed input")
+				var in struct{ Index int64 }
+				if err := json.Unmarshal(args, &in); err != nil || string(args) != fmt.Sprintf(`{"index":%d}`, in.Index) {
+					t.Errorf("unexpected tool input %s: %v", args, err)
+				}
+				if name == "inspect" && in.Index != 2 {
+					t.Error("changed read input")
 				}
 				if name == "edit" {
-					keys = append(keys, agent.ToolInvocationKey(ctx))
+					edited = append(edited, in.Index)
+					key := agent.ToolInvocationKey(ctx)
+					if key == "" || keys[key] {
+						t.Error("missing or reused invocation key")
+					}
+					keys[key] = true
 				}
-				return "receipt", nil
+				return fmt.Sprintf("receipt %d", in.Index), nil
 			}}
 		}
 		req := &agent.TurnRequest{InvocationScope: fmt.Sprint(n), DisableSession: true, UserText: "item", Tools: []agent.Tool{makeTool("edit", agent.ToolEffectWrite), makeTool("inspect", agent.ToolEffectRead)},
@@ -176,13 +197,14 @@ func TestNativeCodexContinuityAndExtraction(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if len(edited) != 2 || edited[0] != 9007199254740992 || edited[1] != 9007199254740993 {
+			t.Fatalf("unexpected edit targets %v", edited)
+		}
 		if req.Model != "" || out.Text != "done" || delta != "done" || out.Usage.InputTokens != 7 || out.ToolExposure.ModelCalls != 1 || out.ToolExposure.PeakToolCount != 2 ||
-			len(events) != 5 || events[0].Kind != agent.StepToolStart || !events[4].Replayed || len(out.Steps) != 3 || out.Steps[0].Replayed || !out.Steps[2].Replayed {
+			len(events) != 7 || events[0].Kind != agent.StepToolStart || !events[6].Replayed ||
+			len(out.Steps) != 4 || out.Steps[0].Replayed || out.Steps[2].Replayed || !out.Steps[3].Replayed {
 			t.Fatalf("lost native evidence: %+v events=%v", out, events)
 		}
-	}
-	if len(keys) != 2 || keys[0] == "" || keys[0] == keys[1] {
-		t.Fatal("write replayed or distinct turns conflated")
 	}
 	text, err := GenerateStructured(t.Context(), cfg, extractRequest())
 	if err != nil || text != `{"count":2}` || turns.Load() != 3 {

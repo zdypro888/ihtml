@@ -392,13 +392,7 @@ func (m *turnToolMiddleware) effectCallKey(name, arguments string) (string, bool
 	if item.NormalizeInput != nil {
 		raw = item.NormalizeInput(raw)
 	}
-	var value any
-	if json.Unmarshal(raw, &value) == nil {
-		if canonical, err := json.Marshal(value); err == nil {
-			raw = canonical
-		}
-	}
-	sum := sha256.Sum256(raw)
+	sum := sha256.Sum256(canonicalEffectArgs(raw))
 	return name + "\x00" + fmt.Sprintf("%x", sum[:]), true
 }
 

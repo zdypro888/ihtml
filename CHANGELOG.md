@@ -4,6 +4,10 @@ The Go module and web runtime share the same release version.
 
 ## Unreleased
 
+- Preserve exact numeric arguments when deduplicating Eino and native Codex
+  writes. Adjacent large IDs now execute separately, while equivalent decimal
+  spellings still share one receipt.
+
 ## 0.8.2 — 2027-01-01
 
 - Check KV and snapshot limits before committing writes. Preserve full backups
