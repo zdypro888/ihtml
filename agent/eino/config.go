@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strings"
 
 	"github.com/cloudwego/eino/adk"
@@ -32,10 +33,12 @@ type Config struct {
 	// QuoteModel 由可信宿主实现可靠的调用消耗上界；没有报价时 token/费用硬额度拒绝调用。
 	QuoteModel func(context.Context, ModelBudgetRequest) (ai.TaskGoalCharge, error) `json:"-"`
 
-	AgentName             string  `json:"agent_name,omitempty"`
-	AgentDescription      string  `json:"agent_description,omitempty"`
-	EnableWriteTodos      bool    `json:"enable_write_todos,omitempty"`
-	EnableGeneralSubAgent bool    `json:"enable_general_subagent,omitempty"`
+	AgentName             string `json:"agent_name,omitempty"`
+	AgentDescription      string `json:"agent_description,omitempty"`
+	EnableWriteTodos      bool   `json:"enable_write_todos,omitempty"`
+	EnableGeneralSubAgent bool   `json:"enable_general_subagent,omitempty"`
+	// CodexBinary pins an operator-selected executable. Empty uses local discovery.
+	CodexBinary           string  `json:"-"`
 	CodexMaxResponseBytes int64   `json:"-"`
 	Provider              string  `json:"provider"`
 	OpenAIAPI             string  `json:"openai_api,omitempty"`
@@ -84,6 +87,9 @@ func NewChatModel(ctx context.Context, cfg Config) (einomodel.ToolCallingChatMod
 }
 
 func validateConfig(cfg Config) error {
+	if cfg.CodexBinary != "" && (cfg.Provider != ProviderCodex || !filepath.IsAbs(cfg.CodexBinary) || strings.ContainsRune(cfg.CodexBinary, 0)) {
+		return errors.New("codex binary requires a Codex provider and an absolute path")
+	}
 	if cfg.ContextCompaction != "" && cfg.ContextCompaction != "eino" && cfg.ContextCompaction != "provider" {
 		return errors.New("unsupported context compaction mode")
 	}

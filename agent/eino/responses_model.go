@@ -22,6 +22,8 @@ const responsesItemsKey = "nbco_responses_output_items"
 type responsesCallOptions struct {
 	DisableReasoning bool
 	JSONOutput       bool
+	structured       *StructuredRequest
+	search           *WebSearchRequest
 }
 
 type responsesChatModel struct {
@@ -106,6 +108,19 @@ func (m *responsesChatModel) request(input []*schema.Message, opts ...einomodel.
 	}
 	if call.JSONOutput {
 		body["text"] = map[string]any{"format": map[string]any{"type": "json_object"}}
+	}
+	if s := call.structured; s != nil {
+		delete(body, "include")
+		body["instructions"] = s.Instructions
+		body["text"] = map[string]any{"format": map[string]any{
+			"type": "json_schema", "strict": true, "name": s.Name, "schema": s.Schema,
+		}}
+	}
+	if s := call.search; s != nil {
+		delete(body, "include")
+		body["instructions"], body["input"] = s.Instructions, s.Query
+		body["tools"] = []any{map[string]any{"type": "web_search", "search_context_size": s.ContextSize}}
+		body["tool_choice"], body["max_tool_calls"] = "required", s.MaxToolCalls
 	}
 	temperature := m.cfg.temperature()
 	if common.Temperature != nil {
@@ -234,7 +249,11 @@ func responsesInput(messages []*schema.Message) ([]any, error) {
 				if part.Image == nil {
 					return nil, errors.New("responses image has no image payload")
 				}
-				content = append(content, map[string]any{"type": "input_image", "image_url": part.Image.URL})
+				image := map[string]any{"type": "input_image", "image_url": part.Image.URL}
+				if part.Image.Detail != "" {
+					image["detail"] = part.Image.Detail
+				}
+				content = append(content, image)
 			case schema.ChatMessagePartTypeFileURL:
 				if part.File == nil || part.File.URL == nil || !strings.HasPrefix(*part.File.URL, "data:application/pdf;base64,") {
 					return nil, errors.New("responses file requires a PDF data URL")
@@ -278,6 +297,8 @@ type responsesOutput struct {
 	} `json:"incomplete_details"`
 	Output []struct {
 		Type      string `json:"type"`
+		Status    string `json:"status"`
+		Role      string `json:"role"`
 		CallID    string `json:"call_id"`
 		Name      string `json:"name"`
 		Arguments string `json:"arguments"`

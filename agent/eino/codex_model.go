@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"os/exec"
 	"slices"
 	"strings"
 
@@ -201,16 +202,24 @@ func (m *codexModel) request(input []*schema.Message, opts ...model.Option) (*ag
 	return r, nil
 }
 
+func (m *codexModel) run(ctx context.Context, r *agent.TurnRequest) (*agent.TurnResult, error) {
+	if m.engine.Binary != "" {
+		if _, err := exec.LookPath(m.engine.Binary); err != nil {
+			return nil, codex.ErrNotInstalled
+		}
+	}
+	if m.dispatch != nil {
+		return m.engine.RunWithTools(ctx, r, m.dispatch)
+	}
+	return m.engine.Next(ctx, r)
+}
+
 func (m *codexModel) generate(ctx context.Context, r *agent.TurnRequest) (*schema.Message, error) {
-	var out *agent.TurnResult
-	var err error
 	var evidence evidenceLog
 	if m.dispatch != nil {
 		r.OnEvent = evidence.record
-		out, err = m.engine.RunWithTools(ctx, r, m.dispatch)
-	} else {
-		out, err = m.engine.Next(ctx, r)
 	}
+	out, err := m.run(ctx, r)
 	if err != nil {
 		return nil, err
 	}

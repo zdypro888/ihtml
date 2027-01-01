@@ -47,6 +47,7 @@ type Engine struct {
 	mu           sync.Mutex
 	models       map[string]einomodel.ToolCallingChatModel
 	runtime      RuntimeStore
+	nativeCodex  bool
 }
 
 // Option customizes the Eino runtime without coupling the ai.Engine interface to
@@ -96,13 +97,19 @@ func New(ctx context.Context, cfg Config, opts ...Option) (*Engine, error) {
 			opt(engine)
 		}
 	}
+	if engine.nativeCodex && (cfg.Provider != ProviderCodex || engine.runtime != nil || cfg.EnableWriteTodos || cfg.EnableGeneralSubAgent) {
+		return nil, errors.New("native Codex tools require a stateless, single-agent Codex engine")
+	}
 	return engine, nil
 }
 
 func newChatModel(ctx context.Context, cfg Config) (einomodel.ToolCallingChatModel, error) {
 	cfg.Model = strings.TrimSpace(cfg.Model)
 	if cfg.Provider == ProviderCodex {
-		return &codexModel{name: cfg.Model, engine: codex.Engine{Timeout: chatHTTPTimeout(cfg.TimeoutMS), ReasoningEffort: cfg.ReasoningEffort, MaxResponseBytes: cfg.CodexMaxResponseBytes}}, nil
+		return &codexModel{name: cfg.Model, engine: codex.Engine{
+			Binary: cfg.CodexBinary, Timeout: chatHTTPTimeout(cfg.TimeoutMS),
+			ReasoningEffort: cfg.ReasoningEffort, MaxResponseBytes: cfg.CodexMaxResponseBytes,
+		}}, nil
 	}
 	if strings.TrimSpace(cfg.BaseURL) == "" {
 		cfg.BaseURL = "https://api.openai.com/v1"
@@ -219,6 +226,9 @@ func (e *Engine) RunTurn(ctx context.Context, req *ai.TurnRequest) (turnResult *
 	model, err := e.modelFor(ctx, req.Model)
 	if err != nil {
 		return nil, err
+	}
+	if e.nativeCodex {
+		return e.runNativeCodex(ctx, mode, model, req)
 	}
 	if req.Tasks != nil {
 		if req.InvocationScope == "" {
@@ -568,6 +578,27 @@ func (m *oneShotMiddleware) recordModelCall() {
 	m.mu.Unlock()
 }
 
+// Both the ADK and the isolated Codex loop bind side effects and progress
+// to the same host invocation, even when no history is persisted.
+func (e *Engine) turnToolScope(ctx context.Context, req *ai.TurnRequest, exposure *ai.ToolExposure) (*turnToolMiddleware, error) {
+	invocationScope := strings.TrimSpace(req.InvocationScope)
+	if invocationScope == "" {
+		invocationScope = req.SessionID
+	}
+	scope, err := newTurnToolMiddleware(ctx, invocationScope, req.Tools, exposure)
+	if err != nil {
+		return nil, err
+	}
+	scope.tasks, scope.taskScope, scope.taskApproval = req.Tasks, ai.TaskScope(req), req.RequireApproval
+	scope.onEvent = req.OnEvent
+	scope.metadata = func(name string) ai.ToolMetadata {
+		t := scope.tools[name]
+		t.Name = name
+		return ai.ResolveToolMetadata(t, e)
+	}
+	return scope, nil
+}
+
 func (e *Engine) newDeepAgent(
 	ctx context.Context,
 	model einomodel.ToolCallingChatModel,
@@ -575,10 +606,6 @@ func (e *Engine) newDeepAgent(
 	summaryUsage *ai.Usage,
 	toolExposure *ai.ToolExposure,
 ) (adk.Agent, *turnToolMiddleware, error) {
-	invocationScope := strings.TrimSpace(req.InvocationScope)
-	if invocationScope == "" {
-		invocationScope = req.SessionID
-	}
 	if req.Tasks != nil && !req.DisableTools {
 		kernel, err := taskTools(req)
 		if err != nil {
@@ -586,16 +613,9 @@ func (e *Engine) newDeepAgent(
 		}
 		req.Tools = append(append([]ai.Tool(nil), req.Tools...), kernel...)
 	}
-	toolScope, err := newTurnToolMiddleware(ctx, invocationScope, req.Tools, toolExposure)
+	toolScope, err := e.turnToolScope(ctx, req, toolExposure)
 	if err != nil {
 		return nil, nil, err
-	}
-	toolScope.tasks, toolScope.taskScope, toolScope.taskApproval = req.Tasks, ai.TaskScope(req), req.RequireApproval
-	toolScope.onEvent = req.OnEvent
-	toolScope.metadata = func(name string) ai.ToolMetadata {
-		t := toolScope.tools[name]
-		t.Name = name
-		return ai.ResolveToolMetadata(t, e)
 	}
 	dynamicTools := make([]tool.BaseTool, 0, len(req.Tools))
 	immediateTools := make([]tool.BaseTool, 0, 2)
