@@ -69,7 +69,7 @@ func GenerateStructured(ctx context.Context, cfg Config, req StructuredRequest) 
 		text, err = m.structured(ctx, req)
 	case *codexModel:
 		if req.ImageDetail != "" {
-			return "", errors.New("Codex does not accept image detail")
+			return "", errors.New("image detail is unsupported for Codex")
 		}
 		clone := *m
 		clone.engine.OutputSchema = req.Schema
