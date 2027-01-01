@@ -3470,3 +3470,91 @@ test('dual mode ignores saved API billing and keeps API selectable when Codex is
   assert.equal(await input.inputValue(),'codex:default');
   assert.equal(await note.isVisible(),false);
 });
+
+test('mobile model refresh recovers from an outage without losing a draft or choosing paid API', async t => {
+  const page = await fixture(t, {width: 360, height: 760}, {}, true);
+  await page.evaluate(async () => {
+    const original = window.fetch;
+    window.phase = 'offline';
+    window.fetch = async (url, options) => {
+      if (!new URL(url).pathname.endsWith('/api/chat/models')) return original(url, options);
+      if (phase === 'failure') throw new Error('temporary error');
+      return {ok:true,status:200,text:async()=>JSON.stringify({
+        provider:'codex+api', model_ready:true, model_select:true, current_model:'codex:default',
+        models:['codex:default','api:paid'], codex_unavailable:phase==='offline',
+        codex_quota:phase==='ready' ? [{minutes:300,used_percent:10}]:[]
+      })};
+    };
+    window.a = ihtml.mountChat('#a',{locale:'en'});
+    await a.ready();
+  });
+  const note = page.locator('#a .ihtml-ai-unavailable');
+  const refresh = page.locator('#a .ihtml-chat-toolbar .fresh');
+  const draft = page.locator('#a textarea');
+  await note.waitFor({state:'visible'});
+  assert.equal(await refresh.isVisible(),true);
+  await draft.fill('keep this');
+  await page.evaluate(()=>{window.phase='failure'});
+  await refresh.click();
+  await page.waitForFunction(()=>document.querySelector('#a .ihtml-ai-unavailable')?.textContent.includes('model list'));
+  assert.equal(await page.evaluate(()=>a.chat.send()),false);
+  assert.equal(await page.evaluate(()=>sockets.length),0);
+  await page.evaluate(()=>{window.phase='ready'});
+  await refresh.click();
+  await page.locator('#a .codex-quota').waitFor({state:'visible'});
+  assert.equal(await draft.inputValue(),'keep this');
+  assert.equal(await page.locator('#a input.model').inputValue(),'codex:default');
+  assert.equal(await note.isVisible(),false);
+  assert.ok(await page.locator('#a .ihtml-chat-toolbar').evaluate(el=>el.scrollWidth<=el.clientWidth));
+});
+
+test('a failed initial model lookup can be retried on the same mount', async t => {
+  const page = await fixture(t, undefined, {}, true);
+  await page.evaluate(async () => {
+    const original = window.fetch;
+    window.fetch = async (url, options) => {
+      if (!new URL(url).pathname.endsWith('/api/chat/models')) return original(url, options);
+      window.fetch = original;
+      throw new Error('temporary error');
+    };
+    window.a = ihtml.mountChat('#a',{locale:'en'});
+    await a.ready();
+  });
+  const note=page.locator('#a .ihtml-ai-unavailable');
+  await note.waitFor({state:'visible'});
+  const refresh=page.locator('#a .ihtml-chat-toolbar .fresh');
+  assert.equal(await refresh.isVisible(),true);
+  assert.equal(await page.locator('#a input.model').isVisible(),false);
+  await refresh.click();
+  await note.waitFor({state:'hidden'});
+  assert.equal(await refresh.isVisible(),false);
+});
+
+test('auth refresh clears the old model and quota before loading the next account', async t => {
+  const page = await fixture(t, undefined, {}, true);
+  await page.evaluate(async () => {
+    const original = window.fetch;
+    window.fetch = async (url, options) => {
+      if (!new URL(url).pathname.endsWith('/api/chat/models')) return original(url, options);
+      const owner = window.identity;
+      if (owner === 'bob') await new Promise(resolve=>{window.continueModels=resolve;});
+      return {ok:true,status:200,text:async()=>JSON.stringify({
+        provider:'codex',model_ready:true,model_select:true,current_model:owner,models:[owner],
+        codex_quota:[{minutes:300,used_percent:owner==='bob'?50:20}]
+      })};
+    };
+    window.a = ihtml.mountChat('#a',{locale:'en'});
+    await a.ready();
+  });
+  const quota=page.locator('#a .codex-quota');
+  await quota.waitFor({state:'visible'});
+  assert.match(await quota.textContent(),/80%/);
+  await page.evaluate(async()=>{identity='bob';await a.refreshAuth();});
+  assert.equal(await quota.isVisible(),false);
+  assert.equal(await quota.textContent(),'');
+  await page.waitForFunction(()=>typeof window.continueModels==='function',null,{timeout:3000});
+  await page.evaluate(()=>continueModels());
+  await quota.waitFor({state:'visible'});
+  assert.match(await quota.textContent(),/50%/);
+  assert.equal(await page.locator('#a input.model').inputValue(),'bob');
+});

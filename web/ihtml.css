@@ -1161,9 +1161,11 @@ html.ihtml-standalone.ihtml-embed .ihtml-root { min-height: 0; }
   .ihtml-chat-head { min-height: 58px; padding: 9px 12px; gap: 7px; }
   .ihtml-chat-head .title { display: block; max-width: 112px; overflow: hidden; text-overflow: ellipsis; font-size: 14px; }
   .ihtml-chat-head button { padding: 6px 9px; }
-  .ihtml-chat-toolbar { grid-template-columns: minmax(0, 1fr); }
-  .ihtml-chat-toolbar.has-provider { grid-template-columns: auto minmax(0, 1fr); }
-  .ihtml-chat-toolbar button.fresh { display: none; }
+  .ihtml-chat-toolbar { padding-inline: 12px; gap: 6px; }
+  .ihtml-chat-toolbar .provider { max-width: 26vw; overflow: hidden; text-overflow: ellipsis; }
+  .ihtml-chat-toolbar input.model { font-size: 16px; }
+  .ihtml-chat-toolbar button.fresh { min-width: 40px; min-height: 40px; padding: 5px 8px; font-size: 0; }
+  .ihtml-chat-toolbar button.fresh::after { content: '↻'; font-size: 21px; line-height: 1; }
   .ihtml-agent-modebar { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 8px; padding: 8px 12px 0; }
   .ihtml-agent-mode-group { display: flex; }
   .ihtml-agent-mode-group button { flex: 1; min-height: 42px; }

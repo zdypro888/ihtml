@@ -1959,6 +1959,7 @@
       model: '',
       modelInfo: null,
       modelPromise: null,
+      modelLoadFailed: false,
       modelLoadSeq: 0,
       agentMode: 'fast',
       agentModes: ['fast'],
@@ -2068,6 +2069,7 @@
         providerBadge.hidden = true;
         const modelInput = el('input', 'model');
         modelInput.name = 'ihtml-model';
+        modelInput.setAttribute('aria-label', T('model_placeholder'));
         modelInput.placeholder = T('model_placeholder');
         modelInput.setAttribute('list', chatID + '-model-list');
         const syncModelInput = () => this.saveModel(modelInput.value.trim());
@@ -2077,6 +2079,8 @@
         dataList.id = chatID + '-model-list';
         const freshBtn = el('button', 'fresh', T('refresh_models'));
         freshBtn.type = 'button';
+        freshBtn.setAttribute('aria-label', T('refresh_models'));
+        freshBtn.title = T('refresh_models');
         freshBtn.onclick = () => { void this.loadModels(true).catch((err) => {
           if (!(err && err.stale)) ui.toast(err.message || T('chat_broken'), 'error');
         }); };
@@ -2555,7 +2559,8 @@
           this.availabilityNote = null;
           return;
         }
-        const message = T(preview ? 'ai_preview' : this.codexUnavailable() ? 'codex_unavailable' : 'ai_unavailable');
+        const message = this.modelLoadFailed ? T('model_list_failed') :
+          T(preview ? 'ai_preview' : this.codexUnavailable() ? 'codex_unavailable' : 'ai_unavailable');
         if (!this.availabilityNote || !this.availabilityNote.isConnected) {
           this.availabilityNote = el('div', 'ihtml-sysnote ihtml-ai-unavailable', message);
           this.log.appendChild(this.availabilityNote);
@@ -2662,12 +2667,22 @@
             info = await http.get('api/chat/models');
           } catch (err) {
             if (err && err.stale) throw err;
-            info = { model_ready: false, models: [], agent_modes: ['fast'] };
           }
           if (seq !== this.modelLoadSeq || destroyed) throw staleRequestError();
-          info = info && typeof info === 'object' ? info : { model_ready: false, models: [] };
+          this.modelLoadFailed = !info || typeof info !== 'object' || Array.isArray(info);
+          if (this.modelLoadFailed) {
+            // Keep a previous explicit choice visible. Without a catalog the
+            // only available control is retry, never an implicit model choice.
+            toolbar.style.display = '';
+            modelInput.hidden = !this.modelInfo?.model_select;
+            this.dom.quota.hidden = true;
+            this.setAvailabilityNote(true);
+            return null;
+          }
+          const previousProvider = this.modelInfo?.provider;
           this.modelInfo = info;
-        if (info?.background_execution) queueMicrotask(()=>{if(!destroyed&&this.enabled&&!authRefreshing)void this.ensureWS().catch(()=>{});});
+          modelInput.hidden = false;
+          if (info.background_execution) queueMicrotask(()=>{if(!destroyed&&this.enabled&&!authRefreshing)void this.ensureWS().catch(()=>{});});
           const models = (Array.isArray(info.models) ? info.models : []).map((model) => String(model)).slice(0, 256);
           this.agentModes = chatAgentCore.normalizeModes(info.agent_modes);
           this.deepApprovalResume = String(info.deep_approval_resume || '');
@@ -2689,7 +2704,7 @@
           // A paid choice is valid only in this conversation. Ignore legacy API preferences.
           if (info.provider === 'codex+api') {
             if (!saved.startsWith('codex:')) saved = '';
-            if (force && this.model.startsWith('api:')) saved = this.model;
+            if (force && previousProvider === info.provider && this.model.startsWith('api:')) saved = this.model;
           }
           // Discovery is advisory. Never turn a directory entry into a user
           // choice, even if the configured model is missing from that list.
@@ -2728,7 +2743,7 @@
           const windows = this.modelInfo?.codex_quota;
           const isCodex = this.modelInfo?.provider === 'codex' ||
             (this.modelInfo?.provider === 'codex+api' && this.model.startsWith('codex:'));
-          quota.hidden = !isCodex || !Array.isArray(windows) || !windows.length;
+          quota.hidden = this.modelLoadFailed || !isCodex || !Array.isArray(windows) || !windows.length;
           quota.textContent = quota.hidden ? '' : windows.map(w => {
             const en = String(opts.locale || '').startsWith('en');
             const mins = Number(w.minutes);
@@ -2741,7 +2756,7 @@
         }
         const dual = this.modelInfo?.provider === 'codex+api';
         if (dual && this.modelInfo.codex_unavailable) {
-          this.setAvailabilityNote(this.codexUnavailable() || this.modelInfo.model_ready === false || this.modelInfo.preview_only, this.modelInfo.preview_only);
+          this.setAvailabilityNote(this.modelLoadFailed || this.codexUnavailable() || this.modelInfo.model_ready === false || this.modelInfo.preview_only, this.modelInfo.preview_only);
         }
         if (dual && !this.model.startsWith('codex:')) return;
         try { localStorage.setItem(storageKey(dual ? 'dual-model' : 'model'), this.model); } catch { /* 忽略 */ }
@@ -2951,8 +2966,8 @@
           this.dom.modelInput.value = 'codex:default';
           this.saveModel('codex:default');
         }
-        if (this.modelInfo && (this.modelInfo.preview_only === true || this.modelInfo.model_ready === false || this.codexUnavailable())) {
-          this.setAvailabilityNote(true, this.modelInfo.preview_only === true);
+        if (this.modelLoadFailed || this.modelInfo?.preview_only === true || this.modelInfo?.model_ready === false || this.codexUnavailable()) {
+          this.setAvailabilityNote(true, this.modelInfo?.preview_only === true);
         }
         if (typeof opts.onNewChat === 'function') { try { opts.onNewChat(); } catch { /* display-only host hook */ } }
       },
@@ -3027,6 +3042,7 @@
         this.disconnect();
         this.modelInfo = null;
         this.modelPromise = null;
+        this.modelLoadFailed = false;
         this.agentModes = ['fast'];
         this.deepApprovalResume = '';
         this.agentMode = 'fast';
@@ -3040,6 +3056,12 @@
           this.dom.input.value = '';
           this.jobs?.reset();
           this.clearAttachments();
+          this.dom.toolbar.style.display = 'none';
+          this.dom.providerBadge.hidden = true;
+          this.dom.providerBadge.textContent = '';
+          this.dom.quota.hidden = true;
+          this.dom.quota.textContent = '';
+          this.dom.quota.title = '';
           this.dom.modelInput.value = '';
           this.dom.dataList.replaceChildren();
           this.model = '';
@@ -3262,8 +3284,9 @@
           generation === this.sendGeneration && !contextAbort.signal.aborted && this.enabled && !authRefreshing;
         let pendingTurn = null;
         try {
-          if (!this.modelInfo) await this.loadModels();
-          if (!current()) return false;
+          if (this.modelPromise) await this.modelPromise;
+          else if (!this.modelInfo || this.modelLoadFailed) await this.loadModels(this.modelLoadFailed);
+          if (!current() || this.modelLoadFailed) return false;
           const clientContext = await this.resolveContext(contextAbort.signal);
           if(operationIDs?.length)clientContext.operation_ids=[...operationIDs];
           if (!current()) return false;
@@ -5291,6 +5314,7 @@
         if (epoch === requestEpoch) {
           authRefreshing = false;
           chat.syncChatControls();
+          if (chatOnly && chat.enabled && !destroyed) void chat.loadModels().catch(() => {});
         }
       }
     }
