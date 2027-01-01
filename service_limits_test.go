@@ -250,3 +250,79 @@ func BenchmarkFileStoreSnapshot(b *testing.B) {
 		}
 	}
 }
+
+func TestFullKVStoreCanRollBackItemOnlyRevision(t *testing.T) {
+	ctx := t.Context()
+	store := NewMemoryStore()
+	h := New(store, WithLimits(Limits{MaxKVKeysPerUser: -1}))
+	defer h.Close()
+	state := UserState{KV: make(map[string]json.RawMessage, MaxKVEntriesPerUser)}
+	for i := range MaxKVEntriesPerUser {
+		state.KV[fmt.Sprint("key", i)] = json.RawMessage("0")
+	}
+	if err := store.ReplaceUserState(ctx, "u", state); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.PutItems(ctx, "u", []Item{{ID: "new", Type: ItemHTML, Content: "text"}}, "api", ""); err != nil {
+		t.Fatal(err)
+	}
+	revs, err := h.ListRevisions(ctx, "u")
+	if err != nil || len(revs) != 1 {
+		t.Fatalf("missing revision: %v %v", revs, err)
+	}
+	if err := h.Rollback(ctx, "u", revs[0].ID, "api"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.UserState(ctx, "u")
+	if err != nil || len(got.KV) != MaxKVEntriesPerUser || len(got.Items) != 0 {
+		t.Fatalf("failed rollback: keys=%d items=%d err=%v", len(got.KV), len(got.Items), err)
+	}
+}
+
+func TestExportAfterLimitsReduced(t *testing.T) {
+	ctx := t.Context()
+	store := NewMemoryStore()
+	before := New(store)
+	defer before.Close()
+	for _, id := range []string{"a", "b"} {
+		if err := before.KVSet(ctx, "u", id, json.RawMessage("1")); err != nil {
+			t.Fatal(err)
+		}
+		if err := before.PutItems(ctx, "u", []Item{{ID: id, Type: ItemHTML, Content: id}}, "api", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, opt := range []Option{WithLimits(Limits{MaxKVKeysPerUser: 1}), WithMaxRevisions(1)} {
+		h := New(store, opt)
+		defer h.Close()
+		backup, err := h.ExportUser(ctx, "u")
+		if err != nil {
+			t.Error(err)
+			continue
+		}
+		if len(backup.KV) != 2 || len(backup.Revisions) != 2 {
+			t.Fatal("backup was truncated")
+		}
+		if err := h.ImportUser(ctx, "restricted", backup); err == nil {
+			t.Fatal("import ignored the lower quota")
+		}
+		if err := before.ImportUser(ctx, "restored", backup); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestExportEmptyItemsAsArray(t *testing.T) {
+	fs, err := NewFileStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, store := range []Store{NewMemoryStore(), fs} {
+		h := New(store)
+		defer h.Close()
+		data, err := h.ExportUser(t.Context(), "empty")
+		if err != nil || data.Items == nil {
+			t.Errorf("%T returned null items: %v", store, err)
+		}
+	}
+}

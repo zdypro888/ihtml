@@ -1340,6 +1340,12 @@ func setStatePages(state *UserState, pages []Page) error {
 	if err := validatePages(pages); err != nil {
 		return err
 	}
+	// A missing registry is the canonical empty value. Even a "null"
+	// entry can prevent an item-only rollback at the KV ceiling.
+	if len(pages) == 0 {
+		delete(state.KV, pagesKVKey)
+		return nil
+	}
 	next := append([]Page(nil), pages...)
 	sortPages(next)
 	raw, err := json.Marshal(next)
@@ -1972,6 +1978,18 @@ func validateRevisionForImport(rev *Revision) error {
 	return nil
 }
 
+// encodeStateRegistries checks the final encoded size as well as the source
+// payload. Imports enforce admission quotas, existing backups only hard bounds.
+func encodeStateRegistries(state *UserState, pages []Page, catalog templateCatalog, publicLimit int) error {
+	if err := setStatePages(state, pages); err != nil {
+		return err
+	}
+	if err := setStateTemplateCatalog(state, catalog, pages); err != nil {
+		return err
+	}
+	return validateStoredKV(state.KV, publicLimit)
+}
+
 func (h *Handler) importState(export *UserExport) (UserState, error) {
 	if export == nil {
 		return UserState{}, fmt.Errorf("nothing to import")
@@ -1997,78 +2015,35 @@ func (h *Handler) importState(export *UserExport) (UserState, error) {
 	if err := validateTemplateCatalog(preflightCatalog, export.Pages); err != nil {
 		return UserState{}, err
 	}
-	catalog := cloneTemplateCatalog(preflightCatalog)
-	normalizeTemplateCatalog(&catalog)
-	if len(export.Revisions) > MaxRevisionsPerUser {
-		return UserState{}, fmt.Errorf("too many revisions: %d > %d", len(export.Revisions), MaxRevisionsPerUser)
-	}
 	if h.opts.maxRevisions > 0 && len(export.Revisions) > h.opts.maxRevisions {
 		return UserState{}, fmt.Errorf("too many revisions: %d > %d", len(export.Revisions), h.opts.maxRevisions)
 	}
 	if err := validateStoredKV(export.KV, h.opts.limits.MaxKVKeysPerUser); err != nil {
 		return UserState{}, err
 	}
-	seenRevisions := make(map[string]struct{}, len(export.Revisions))
-	revisionBytes := 0
-	for i := range export.Revisions {
-		candidate := export.Revisions[i]
-		if err := validateRevisionForImport(&candidate); err != nil {
-			return UserState{}, err
-		}
-		if _, exists := seenRevisions[candidate.ID]; exists {
-			return UserState{}, fmt.Errorf("duplicate revision id %q", candidate.ID)
-		}
-		size := revisionSourceBytes(candidate)
-		if size > MaxUserRevisionBytes-revisionBytes {
-			return UserState{}, fmt.Errorf("revisions exceed %d bytes per user", MaxUserRevisionBytes)
-		}
-		revisionBytes += size
-		seenRevisions[candidate.ID] = struct{}{}
+	if err := validateStoredRevisions(export.Revisions); err != nil {
+		return UserState{}, err
 	}
 	state := UserState{
 		Items:     cloneItems(export.Items),
 		KV:        make(map[string]json.RawMessage, len(export.KV)+2),
 		Revisions: cloneRevisions(export.Revisions),
 	}
-	regularKeys := 0
 	for key, value := range export.KV {
-		if err := validateKVKey(key); err != nil {
-			return UserState{}, err
-		}
 		if key == pagesKVKey || key == templatesKVKey {
 			return UserState{}, fmt.Errorf("kv key %q is reserved for a top-level export field", key)
-		}
-		limit := storedKVValueLimit(key)
-		if !strings.HasPrefix(key, reservedKVPrefix) {
-			regularKeys++
-		}
-		if len(value) > limit {
-			return UserState{}, fmt.Errorf("kv value %q exceeds %d bytes", key, limit)
 		}
 		if !json.Valid(value) {
 			return UserState{}, fmt.Errorf("kv value %q must be valid JSON", key)
 		}
 		state.KV[key] = append(json.RawMessage(nil), value...)
 	}
-	if limit := h.opts.limits.MaxKVKeysPerUser; limit > 0 && regularKeys > limit {
-		return UserState{}, fmt.Errorf("kv keys quota exceeded: %d > %d", regularKeys, limit)
-	}
-	// An empty registry needs no synthetic KV entry. At the hard
-	// limit even one unnecessary entry makes a valid export impossible to restore.
-	if len(export.Pages) > 0 {
-		if err := setStatePages(&state, export.Pages); err != nil {
-			return UserState{}, err
-		}
-	}
-	if err := setStateTemplateCatalog(&state, catalog, export.Pages); err != nil {
-		return UserState{}, err
-	}
 	for i := range state.Revisions {
 		if err := validateRevisionForImport(&state.Revisions[i]); err != nil {
 			return UserState{}, err
 		}
 	}
-	if err := validateStoredKV(state.KV, h.opts.limits.MaxKVKeysPerUser); err != nil {
+	if err := encodeStateRegistries(&state, export.Pages, preflightCatalog, h.opts.limits.MaxKVKeysPerUser); err != nil {
 		return UserState{}, err
 	}
 	return state, nil
@@ -2084,9 +2059,6 @@ func (h *Handler) ExportUser(ctx context.Context, user string) (*UserExport, err
 	if err != nil {
 		return nil, err
 	}
-	if err := validateItems(state.Items); err != nil {
-		return nil, fmt.Errorf("stored items are invalid: %w", err)
-	}
 	pages, err := statePages(state)
 	if err != nil {
 		return nil, err
@@ -2094,6 +2066,20 @@ func (h *Handler) ExportUser(ctx context.Context, user string) (*UserExport, err
 	catalog, err := stateTemplateCatalog(state, pages)
 	if err != nil {
 		return nil, err
+	}
+	// The owned snapshot has already passed item and revision validation.
+	// Check its normalized wire representation without copying an entire
+	// backup into a second UserState or applying new write quotas.
+	if err := encodeStateRegistries(&state, pages, catalog, 0); err != nil {
+		return nil, fmt.Errorf("stored user state is not a valid export: %w", err)
+	}
+	if state.Items == nil {
+		state.Items = []Item{}
+	}
+	for i := range state.Revisions {
+		if state.Revisions[i].Items == nil {
+			state.Revisions[i].Items = []Item{}
+		}
 	}
 	delete(state.KV, pagesKVKey)     // 页面注册表以 Pages 字段导出
 	delete(state.KV, templatesKVKey) // 模板目录以强类型字段导出
@@ -2105,16 +2091,12 @@ func (h *Handler) ExportUser(ctx context.Context, user string) (*UserExport, err
 	sortItems(state.Items)
 	sortPages(pages)
 	sortTemplates(catalog.Templates)
-	export := &UserExport{
+	return &UserExport{
 		Version: CurrentDataVersion, Items: state.Items, Pages: pages,
 		Templates: catalog.Templates, RootTemplateID: catalog.RootTemplateID,
 		TemplateRevisionClock: catalog.NextRevision,
 		KV:                    state.KV, Revisions: state.Revisions,
-	}
-	if _, err := h.importState(export); err != nil {
-		return nil, fmt.Errorf("stored user state is not a valid export: %w", err)
-	}
-	return export, nil
+	}, nil
 }
 
 // ImportUser 用 UserExport 整体替换该用户数据(先清场再写入)。
@@ -2129,7 +2111,10 @@ func (h *Handler) ImportUser(ctx context.Context, user string, export *UserExpor
 	defer lock.Unlock()
 
 	err = h.updateUserStateLocked(ctx, user, func(before UserState) (UserState, error) {
-		next := cloneUserState(imported)
+		// Only the catalog entry changes during a retry. The validated
+		// import owns the slices and values until the store persists them.
+		next := imported
+		next.KV = maps.Clone(imported.KV)
 		beforePages, err := statePages(before)
 		if err != nil {
 			return UserState{}, err
