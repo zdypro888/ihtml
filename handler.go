@@ -143,6 +143,9 @@ func NewHandler(store Store, opts ...Option) (*Handler, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: embedded index.html: %v", ErrInvalidHandlerConfig, err)
 	}
+	if h.chatAttachmentsEnabled() {
+		raw = bytes.Replace(raw, []byte("data-ihtml-standalone"), []byte("data-ihtml-standalone data-ihtml-attachments"), 1)
+	}
 	h.page = bytes.Replace(raw, []byte("{{TITLE}}"), []byte(htmlEscape(o.pageTitle)), 1)
 	h.pageETag = etagOf(h.page)
 	h.routes()

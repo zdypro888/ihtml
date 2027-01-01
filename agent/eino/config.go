@@ -16,6 +16,7 @@ import (
 )
 
 const (
+	ProviderCodex         = "codex"
 	ProviderOpenAI        = "openai"
 	ProviderClaude        = "claude"
 	EngineEino            = "eino"
@@ -35,6 +36,7 @@ type Config struct {
 	AgentDescription      string  `json:"agent_description,omitempty"`
 	EnableWriteTodos      bool    `json:"enable_write_todos,omitempty"`
 	EnableGeneralSubAgent bool    `json:"enable_general_subagent,omitempty"`
+	CodexMaxResponseBytes int64   `json:"-"`
 	Provider              string  `json:"provider"`
 	OpenAIAPI             string  `json:"openai_api,omitempty"`
 	APIKey                string  `json:"api_key"`
@@ -93,7 +95,14 @@ func validateConfig(cfg Config) error {
 	if cfg.ReasoningSummary != "" && cfg.ReasoningSummary != "auto" && cfg.ReasoningSummary != "concise" && cfg.ReasoningSummary != "detailed" {
 		return errors.New("unsupported reasoning summary")
 	}
-	if strings.TrimSpace(cfg.APIKey) == "" {
+	if cfg.Provider == ProviderCodex {
+		if cfg.APIKey != "" || cfg.BaseURL != "" || cfg.HTTPClient != nil || cfg.AllowLocalResponses || cfg.OpenAIAPI != "" {
+			return errors.New("codex requires local ChatGPT login without API settings")
+		}
+		if cfg.Temperature != 0 || cfg.TemperatureOverride != nil || cfg.MaxTokens != 0 || cfg.MaxCompletionTokens != 0 || cfg.ReasoningSummary != "" {
+			return errors.New("unsupported Codex generation settings")
+		}
+	} else if strings.TrimSpace(cfg.APIKey) == "" {
 		base, err := url.Parse(cfg.BaseURL)
 		if !cfg.AllowLocalResponses || cfg.APIKey != "" || cfg.Provider != ProviderOpenAI || cfg.OpenAIAPI != modelcap.Responses || err != nil ||
 			(!strings.EqualFold(base.Hostname(), "localhost") && !net.ParseIP(base.Hostname()).IsLoopback()) {
@@ -103,7 +112,7 @@ func validateConfig(cfg Config) error {
 	if strings.TrimSpace(cfg.Model) == "" {
 		return errors.New("agent requires a model")
 	}
-	if cfg.Provider != ProviderOpenAI && cfg.Provider != ProviderClaude {
+	if cfg.Provider != ProviderCodex && cfg.Provider != ProviderOpenAI && cfg.Provider != ProviderClaude {
 		return errors.New("unsupported agent provider")
 	}
 	if cfg.OpenAIAPI != "" && cfg.OpenAIAPI != modelcap.Auto && cfg.OpenAIAPI != "chat_completions" && cfg.OpenAIAPI != "responses" {

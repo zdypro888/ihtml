@@ -2080,7 +2080,9 @@
         freshBtn.onclick = () => { void this.loadModels(true).catch((err) => {
           if (!(err && err.stale)) ui.toast(err.message || T('chat_broken'), 'error');
         }); };
-        toolbar.append(providerBadge, modelInput, freshBtn, dataList);
+        const quota = el('small', 'codex-quota');
+        quota.hidden = true;
+        toolbar.append(providerBadge, modelInput, freshBtn, dataList, quota);
 
         const modebar = el('div', 'ihtml-agent-modebar');
         modebar.hidden = true;
@@ -2241,7 +2243,7 @@
           this.jobs?.destroy();
           this.jobs = taskPanel(opts.tasks, extras);
         }
-        this.dom = { mask, panel: panelEl, log, latestBtn, foot, input, sendBtn, providerBadge, modelInput, dataList, freshBtn, newBtn, toolbar, modebar, modeButtons, modeHint, live, readonlyBadge };
+        this.dom = { mask, panel: panelEl, log, latestBtn, foot, input, sendBtn, providerBadge, modelInput, dataList, freshBtn, quota, newBtn, toolbar, modebar, modeButtons, modeHint, live, readonlyBadge };
         this.log = log;
         // Safari 恢复时 OPEN 可能是假活；探活只验证传输，不重发消息或确认。
         const recoverConnection = () => {
@@ -2677,7 +2679,7 @@
           }
           let saved = '';
           if (info.model_select) {
-            try { saved = localStorage.getItem(storageKey('model')) || ''; } catch { /* 忽略 */ }
+            try { saved = localStorage.getItem(storageKey(info.provider === 'codex+api' ? 'dual-model' : 'model')) || ''; } catch { /* 忽略 */ }
           }
           // Discovery is advisory. Never turn a directory entry into a user
           // choice, even if the configured model is missing from that list.
@@ -2706,7 +2708,27 @@
       },
       saveModel(m) {
         this.model = m || '';
-        try { localStorage.setItem(storageKey('model'), this.model); } catch { /* 忽略 */ }
+        if (this.modelInfo?.provider === 'codex+api') {
+          this.dom.providerBadge.textContent = this.model.startsWith('api:') ? 'API' :
+            this.model.startsWith('codex:') ? 'Codex' : 'Codex + API';
+        }
+        const quota = this.dom?.quota;
+        if (quota) {
+          const windows = this.modelInfo?.codex_quota;
+          const isCodex = this.modelInfo?.provider === 'codex' ||
+            (this.modelInfo?.provider === 'codex+api' && this.model.startsWith('codex:'));
+          quota.hidden = !isCodex || !Array.isArray(windows) || !windows.length;
+          quota.textContent = quota.hidden ? '' : windows.map(w => {
+            const en = String(opts.locale || '').startsWith('en');
+            const mins = Number(w.minutes);
+            const duration = mins % 1440 === 0 ? (mins / 1440) + (en ? 'd' : ' 天') :
+              mins % 60 === 0 ? (mins / 60) + (en ? 'h' : ' 小时') : mins + (en ? 'm' : ' 分钟');
+            return duration + (en ? ' · ' : '剩余 ') + (100 - w.used_percent) + '%' + (en ? ' left' : '');
+          }).join('  /  ');
+          quota.title = quota.hidden ? '' : windows.filter(w => w.resets_at).map(w =>
+            new Date(w.resets_at * 1000).toLocaleString()).join(' / ');
+        }
+        try { localStorage.setItem(storageKey(this.modelInfo?.provider === 'codex+api' ? 'dual-model' : 'model'), this.model); } catch { /* 忽略 */ }
       },
 
       setFollowing(value) {
@@ -5251,7 +5273,7 @@
 
     /* ---------- 实例 API ---------- */
     const api = {
-      version: '0.7.0',
+      version: '0.8.0',
       root: rootEl,
       params: pageParams,
       user: '',
@@ -5577,7 +5599,7 @@
   }
   const compatibilityReservedKeys = new Set(['version', 'mounted', 'instances', 'mount', 'mountChat', 'createView', 'workspaceReady', 'chatAttachments', 'observeNotifications', '__primary']);
   const globalAPI = {
-    version: '0.7.0',
+    version: '0.8.0',
     mounted: false,
     get workspaceReady() { return typeof lib.createWorkspace === 'function'; },
     __primary: null,
@@ -5638,7 +5660,7 @@
         }
         if (opts.attachments != null) {
           const config = opts.attachments;
-          if (!opts[chatOnlyOption] || !Array.isArray(config.choices) || !config.choices.length ||
+          if ((!opts[chatOnlyOption] && !opts.standalone) || !Array.isArray(config.choices) || !config.choices.length ||
               config.choices.length > 4 || config.choices.some(choice => !choice || typeof choice.label !== 'string') ||
               !Number.isInteger(config.maxFiles) || config.maxFiles < 1 || config.maxFiles > 16 ||
               typeof config.defaultPrompt !== 'string' || !config.defaultPrompt.trim() ||
@@ -5772,7 +5794,8 @@
     if (!lib.createWorkspace) return;
     const standaloneEl = doc.getElementById('app');
     if (!globalAPI.mounted && standaloneEl && standaloneEl.hasAttribute('data-ihtml-standalone')) {
-      globalAPI.mount(standaloneEl, { standalone: true });
+      globalAPI.mount(standaloneEl, { standalone: true,
+        attachments: standaloneEl.hasAttribute('data-ihtml-attachments') ? chatAttachments() : undefined });
       return;
     }
     doc.querySelectorAll('[data-ihtml]').forEach((target) => {

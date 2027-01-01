@@ -9,7 +9,8 @@ import (
 	ai "github.com/zdypro888/ihtml/agent"
 )
 
-func turnUserMessage(text string, attachments []ai.InputAttachment) (*schema.Message, error) {
+// UserMessage converts previously validated host attachments into Eino input.
+func UserMessage(text string, attachments []ai.InputAttachment) (*schema.Message, error) {
 	msg := schema.UserMessage(text)
 	if len(attachments) == 0 {
 		return msg, nil

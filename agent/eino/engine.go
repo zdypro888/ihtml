@@ -1,5 +1,4 @@
-// Package einoengine 用 eino ADK 实现 ai.Engine：直接调模型 API（Claude / OpenAI 兼容），
-// tool 循环在本进程内执行。这是客户自带 API key 的产品路径。
+// Package einoengine 用 Eino ADK 统一管理本地工具、会话与审批，支持 Claude、OpenAI 兼容 API 和本机 Codex。
 package einoengine
 
 import (
@@ -35,6 +34,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 
 	ai "github.com/zdypro888/ihtml/agent"
+	"github.com/zdypro888/ihtml/agent/codex"
 	"github.com/zdypro888/ihtml/agent/internal/textfmt"
 	"github.com/zdypro888/ihtml/modelcap"
 )
@@ -100,6 +100,9 @@ func New(ctx context.Context, cfg Config, opts ...Option) (*Engine, error) {
 
 func newChatModel(ctx context.Context, cfg Config) (einomodel.ToolCallingChatModel, error) {
 	cfg.Model = strings.TrimSpace(cfg.Model)
+	if cfg.Provider == ProviderCodex {
+		return &codexModel{name: cfg.Model, engine: codex.Engine{Timeout: chatHTTPTimeout(cfg.TimeoutMS), ReasoningEffort: cfg.ReasoningEffort, MaxResponseBytes: cfg.CodexMaxResponseBytes}}, nil
+	}
 	if strings.TrimSpace(cfg.BaseURL) == "" {
 		cfg.BaseURL = "https://api.openai.com/v1"
 		if cfg.Provider == ProviderClaude {
@@ -317,7 +320,7 @@ func (e *Engine) RunTurn(ctx context.Context, req *ai.TurnRequest) (turnResult *
 		userText = msgs[n-1].Content + "\n\n" + userText
 		msgs = msgs[:n-1]
 	}
-	userMessage, err := turnUserMessage(userText, req.InputAttachments)
+	userMessage, err := UserMessage(userText, req.InputAttachments)
 	if err != nil {
 		return nil, err
 	}
@@ -350,7 +353,7 @@ func (e *Engine) RunTurn(ctx context.Context, req *ai.TurnRequest) (turnResult *
 		toolMetadata = toolScope.metadata
 	}
 	runOptions := turnRunOptions(e.cfg.Provider, modelName, req)
-	if e.cfg.usesResponses(req.Model) {
+	if e.cfg.usesResponses(req.Model) || e.cfg.Provider == ProviderCodex {
 		var options []einomodel.Option
 		if req.MaxOutputTokens > 0 {
 			options = append(options, einomodel.WithMaxTokens(req.MaxOutputTokens))

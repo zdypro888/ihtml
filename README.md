@@ -8,7 +8,7 @@
       │  Items(html/js/css)    │ Store(内存/文件/自定义数据库)
       │◀── REST + SSE 实时 ────┤
       │                        │
-      └── WebSocket 对话 ──▶ AI 后端(eino: OpenAI 兼容/Claude) ──工具──▶ 改 Item/主题/KV/回滚
+      └── WebSocket 对话 ──▶ AI 后端(Eino: Codex/OpenAI 兼容/Claude) ──工具──▶ 改 Item/主题/KV/回滚
 ```
 
 ## 特性
@@ -58,6 +58,8 @@ asynchronous cancellation lanes while sharing the execution-context primitive.
 | `ihtml` | 稳定核心：HTTP Handler、Store/Service、模板、事件与 ChatBackend 协议；AI 完全可选 |
 | `ihtml/chat` | 内置 Eino AI 后端；程序化入口是 `chat.Config` + `chat.NewChecked` |
 | `ihtml/agent` | 与引擎无关的 Tool、TurnRequest、流式 Step、Usage 与 Engine 契约 |
+| `ihtml/mcp` | 面向外部客户端的 MCP 工具服务，支持宿主绑定的读取和写入提案 |
+| `ihtml/agent/codex` | 本机 Codex App Server 引擎，使用 ChatGPT 登录和隔离的动态工具 |
 | `ihtml/agent/eino` | 通用 Eino 执行循环、原生 Responses/Chat Completions/Claude 模型适配、动态工具与持久会话接口 |
 | `ihtml/assistant` | 将宿主的 `agent.Engine` 接到对话协议，宿主通过 PrepareTurn/CompleteTurn/ToolExecutionGuard 保留业务治理 |
 | `ihtml/uitools` | 受信 ScopedService 上的通用界面工具元数据、只读执行、写入准备与执行；宿主保留授权、确认、代码政策与审计 |
@@ -71,7 +73,7 @@ asynchronous cancellation lanes while sharing the execution-context primitive.
 
 旧的 `ihtml.New` / `chat.New` 为兼容保留；新集成推荐 `NewHandler` / `NewChecked`，让所有配置错误在开始监听前返回。公共协议字符串均有导出常量，模型能力响应带 `protocol_version`。当前仍处于 pre-v1 阶段；发布 v1 前会继续保持新增优先、破坏性调整集中并提供迁移说明。
 
-完整兼容约定见 [COMPATIBILITY.md](COMPATIBILITY.md)，版本变更见 [CHANGELOG.md](CHANGELOG.md)。许可证为 [MIT](LICENSE)，最低 Go 版本以 `go.mod` 为准，当前为 1.27.5。CI 同时验证模块最低版本与最新稳定版。首个正式标签为 `v0.7.0`。
+完整兼容约定见 [COMPATIBILITY.md](COMPATIBILITY.md)，版本变更见 [CHANGELOG.md](CHANGELOG.md)。许可证为 [MIT](LICENSE)，最低 Go 版本以 `go.mod` 为准，当前为 1.27.5。CI 同时验证模块最低版本与最新稳定版。当前版本为 `v0.8.0`。
 
 ### 独立 AI 助手与复用指南
 
@@ -281,6 +283,27 @@ func main() {
 go run ./example                 # http://127.0.0.1:8899/?uid=demo，仅监听本机
 go run ./example -data ./uidata  # 文件持久化
 ```
+
+### Codex 订阅和 API 双模式
+
+本机用 ChatGPT 登录 Codex 后，选择下列命令之一，打开 [演示页面](http://127.0.0.1:8899/?uid=demo)。用 `-data ./uidata` 可保存界面数据。
+
+| 启动命令 | 可用模型 |
+|---|---|
+| `go run ./example -codex` | 本机 Codex。无需 API Key |
+| `go run ./example -with-codex` | 本机 Codex 及 OpenAI Responses API。未指定配置时，API 只读取 `~/.config/credentials` 中的 `services.openai.api_key`，仅连接官方地址 |
+| `go run ./example -config example/ihtml.local.json -with-codex` | 在已有 OpenAI 兼容或 Claude 配置上加 Codex。配置需开启 `agent.allow_model_select` |
+| `go run ./example/assistant -codex` | 仅对话的宿主接入示例 |
+
+双模式首次选中 `codex:default`。在模型选择器中用 `codex:` 选择订阅模型，用 `api:` 选择按 API 计费的模型。浏览器记住上次选择。Codex 不可用时不会自动转为 API。刷新模型列表会同步可用的订阅额度窗口。目录里的 API 模型可能不支持对话或工具。
+
+两种模式共用 Fast、Deep、UI 工具和审批流程。试试「在首页增加一个计数器，点击按钮加一，样式随主题变化」。检查确认卡中的源码再批准。私有模型历史按提供方和模型隔离，切换后不会把上一个模型的对话发给新模型。已保存的页面、工具可读数据和当前页面上下文仍由同一用户共享。
+
+这些示例面向本机单人使用。所有演示用户共用运行进程的登录和额度，不要通过代理向外开放。配置示例见 [ihtml.codex.json](example/ihtml.codex.json)。有关隔离、附件、后台任务、独立 MCP 服务和真实联调，见 [Codex 接入说明](docs/codex.md)。
+
+### API 模式
+
+不加上述 Codex 参数且配置未启用 Codex 时，沿用原有 API 或演示助手。
 
 推荐用版本化服务端配置文件管理 Provider、模型、Thinking、Fast/Deep 预算、历史和确认策略。AI section 自带独立的 `schema_version`，不会被宿主自己的配置版本绑死：
 

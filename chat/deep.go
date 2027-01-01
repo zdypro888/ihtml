@@ -67,7 +67,7 @@ func buildTurnAgent(
 			Handlers:         rootHandlers,
 		}
 		if toolsEnabled {
-			agentCfg.ToolsConfig = adk.ToolsConfig{ToolsNodeConfig: toolsNodeConfig(rt)}
+			agentCfg.ToolsConfig = adk.ToolsConfig{ToolsNodeConfig: toolsNodeConfigFiltered(rt, cfg.Provider == ProviderCodex && rt.access.ReadOnly)}
 		}
 		return adk.NewChatModelAgent(ctx, agentCfg)
 	}

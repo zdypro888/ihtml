@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "server": { "addr": "127.0.0.1:8899" },
+  "ai": {
+    "schema_version": 3,
+    "enabled": true,
+    "provider": "codex",
+    "enable_attachments": true,
+    "show_codex_quota": true,
+    "agent": {
+      "deep_enabled": true,
+      "allow_model_select": true,
+      "request_timeout": "5m",
+      "max_turn_duration": "5m"
+    },
+    "safety": { "confirm_writes": true }
+  }
+}

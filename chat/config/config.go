@@ -277,6 +277,9 @@ func (l *Loader) LoadFile(ctx context.Context, path string) (Result, error) {
 
 // Embed the frozen v2 shape so older documents cannot silently opt in.
 type aiFileConfigV3 struct {
+	ShowCodexQuota    bool `json:"show_codex_quota"`
+	EnableAttachments bool `json:"enable_attachments"`
+	EnableCodex       bool `json:"enable_codex"`
 	aiFileConfig
 	OpenAIAPI       string `json:"openai_api"`
 	ReasoningEffort string `json:"reasoning_effort"`
@@ -436,25 +439,39 @@ func (l *Loader) resolve(ctx context.Context, raw aiFileConfigV3) (Result, error
 	}
 
 	provider := strings.ToLower(strings.TrimSpace(raw.Provider))
-	if provider != chat.ProviderOpenAI && provider != chat.ProviderClaude {
-		return Result{}, validation("ai.provider", "must be openai or claude")
-	}
-	baseURL, loopback, err := validateBaseURL(raw.BaseURL)
-	if err != nil {
-		return Result{}, validation("ai.base_url", err.Error())
-	}
-	if provider == chat.ProviderClaude && strings.HasSuffix(strings.TrimRight(baseURL.Path, "/"), "/v1") {
-		return Result{}, validation("ai.base_url", "Claude endpoints must use the protocol root; the adapter appends /v1/messages")
+	if provider != chat.ProviderCodex && provider != chat.ProviderOpenAI && provider != chat.ProviderClaude {
+		return Result{}, validation("ai.provider", "must be openai, claude or codex")
 	}
 	model := strings.TrimSpace(raw.Model)
+	var apiKey, authToken, endpoint string
+	if provider == chat.ProviderCodex {
+		if raw.SchemaVersion != CurrentSchemaVersion {
+			return Result{}, validation("ai.provider", "codex requires schema_version 3")
+		}
+		if raw.BaseURL != "" || raw.Auth != (authFileConfig{}) {
+			return Result{}, validation("ai.provider", "codex requires local ChatGPT login, omit base_url and auth")
+		}
+		if model == "" {
+			model = chat.ProviderCodex
+		}
+	} else {
+		baseURL, loopback, err := validateBaseURL(raw.BaseURL)
+		if err != nil {
+			return Result{}, validation("ai.base_url", err.Error())
+		}
+		if provider == chat.ProviderClaude && strings.HasSuffix(strings.TrimRight(baseURL.Path, "/"), "/v1") {
+			return Result{}, validation("ai.base_url", "Claude endpoints must use the protocol root; the adapter appends /v1/messages")
+		}
+		endpoint = strings.TrimRight(baseURL.String(), "/")
+		apiKey, authToken, err = l.resolveAuth(ctx, provider, loopback, raw.Auth)
+		if err != nil {
+			return Result{}, err
+		}
+	}
 	if model == "" || len(model) > 256 || strings.ContainsFunc(model, unicode.IsControl) {
 		return Result{}, validation("ai.model", "must contain 1..256 non-control characters")
 	}
 
-	apiKey, authToken, err := l.resolveAuth(ctx, provider, loopback, raw.Auth)
-	if err != nil {
-		return Result{}, err
-	}
 	stream := true
 	if raw.Generation.Stream != nil {
 		stream = *raw.Generation.Stream
@@ -641,10 +658,13 @@ func (l *Loader) resolve(ctx context.Context, raw aiFileConfigV3) (Result, error
 	}
 
 	cfg := chat.Config{
+		ShowCodexQuota:              raw.ShowCodexQuota,
+		EnableAttachments:           raw.EnableAttachments,
+		EnableCodex:                 raw.EnableCodex,
 		Provider:                    provider,
 		OpenAIAPI:                   strings.TrimSpace(raw.OpenAIAPI),
 		ReasoningEffort:             strings.TrimSpace(raw.ReasoningEffort),
-		BaseURL:                     strings.TrimRight(baseURL.String(), "/"),
+		BaseURL:                     endpoint,
 		APIKey:                      apiKey,
 		AuthToken:                   authToken,
 		Model:                       model,

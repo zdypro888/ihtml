@@ -23,12 +23,17 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	"github.com/zdypro888/ihtml"
+	"github.com/zdypro888/ihtml/agent/codex"
+	einoengine "github.com/zdypro888/ihtml/agent/eino"
+	"github.com/zdypro888/ihtml/attachment"
 	"github.com/zdypro888/ihtml/internal/nilcheck"
+	"github.com/zdypro888/ihtml/modelcap"
 )
 
 // Provider 取值。openai 指一切 OpenAI 兼容端点(含各类网关/Ollama),
 // claude 指 Anthropic 原生协议。
 const (
+	ProviderCodex  = "codex"
 	ProviderOpenAI = "openai"
 	ProviderClaude = "claude"
 
@@ -38,6 +43,13 @@ const (
 
 // Config 是对话后端配置。
 type Config struct {
+	// EnableCodex adds a local subscription choice to an API provider. Requires
+	// AllowModelSelect. Empty selections use Codex, never a paid API fallback.
+	EnableCodex bool
+	// ShowCodexQuota exposes usage windows in a trusted local picker only.
+	ShowCodexQuota bool
+	// EnableAttachments accepts validated text, Office and image inputs.
+	EnableAttachments bool
 	// ModelFactory optionally supplies a host's model transport (for example
 	// agent/eino.NewChatModel with Responses). Agent, budgets, UI tools and
 	// confirmation still belong to this Backend; do not create a second Agent.
@@ -46,8 +58,8 @@ type Config struct {
 	// ModelFactory takes precedence. Resolve this after runtime overrides.
 	OpenAIAPI       string
 	ReasoningEffort string
-	Provider        string // openai / claude, 必填
-	BaseURL         string // API 根地址, 必填(如 https://api.openai.com/v1)
+	Provider        string // openai / claude / codex, 必填
+	BaseURL         string // API 根地址, Codex 留空(如 https://api.openai.com/v1)
 	APIKey          string // OpenAI Bearer 或 Anthropic x-api-key；本地网关可留空
 	AuthToken       string // Anthropic Authorization Bearer；仅 claude provider 使用
 	Model           string // 默认模型；仅 AllowModelSelect=true 时允许前端另选
@@ -115,7 +127,8 @@ type Config struct {
 	// MaxModelCallsPerTurn 是根 Agent 与全部子 Agent 共享的模型调用上限，
 	// 默认 24；负数表示不限。fast 仍同时受 MaxIterations 限制。
 	MaxModelCallsPerTurn int
-	// MaxModelRetries 是每次 Agent 模型调用遇到瞬态网络、限流或上游错误时
+	// Codex 由 App Server 管理重试，忽略此设置。
+	// MaxModelRetries 是每次 API 模型调用遇到瞬态网络、限流或上游错误时
 	// 的最大重试次数，默认 1；-1 禁用。认证、参数、策略与主动取消错误
 	// 永不重试，所有重试仍计入 MaxModelCallsPerTurn。
 	MaxModelRetries int
@@ -229,7 +242,7 @@ func NewUserFacingError(message string) error {
 }
 
 func (c *Config) ready() bool {
-	return strings.TrimSpace(c.Provider) != "" && strings.TrimSpace(c.BaseURL) != ""
+	return strings.TrimSpace(c.Provider) == ProviderCodex || strings.TrimSpace(c.Provider) != "" && strings.TrimSpace(c.BaseURL) != ""
 }
 
 // Backend 实现 ihtml.ChatBackend 与 ihtml.ModelLister。
@@ -259,6 +272,9 @@ type Backend struct {
 
 // New 创建对话后端。
 func New(cfg Config) *Backend {
+	if strings.TrimSpace(cfg.Provider) == ProviderCodex && strings.TrimSpace(cfg.Model) == "" {
+		cfg.Model = ProviderCodex
+	}
 	// New is retained as the source-compatible unchecked constructor. Normalize
 	// typed-nil optional dependencies to the same safe defaults as plain nil;
 	// NewChecked/Config.Validate report them as configuration errors instead.
@@ -379,6 +395,8 @@ func New(cfg Config) *Backend {
 var csidPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 // NewSession 实现 ihtml.ChatBackend。
+func (b *Backend) ChatAttachmentsEnabled() bool { return b.cfg.EnableAttachments }
+
 func (b *Backend) NewSession(_ context.Context, sctx *ihtml.ChatSessionContext) (ihtml.ChatSession, error) {
 	if sctx == nil {
 		return nil, errors.New("chat session context is required")
@@ -788,6 +806,25 @@ func (s *session) enqueueTurn(parent, connection context.Context, ev *ihtml.Chat
 	if err != nil {
 		return emit(ihtml.ChatStreamEvent{Type: ihtml.ChatStreamTurnError, Error: "本轮模型配置不可用，请稍后重试。", ModelReady: true})
 	}
+	if len(ev.Attachments) > 0 {
+		if !cfg.EnableAttachments {
+			return emit(ihtml.ChatStreamEvent{Type: ihtml.ChatStreamTurnError, Error: "当前会话未启用附件。", ModelReady: true})
+		}
+		pdf := cfg.Provider == ProviderOpenAI && modelcap.OpenAI(cfg.Model).API(cfg.OpenAIAPI) == modelcap.Responses
+		parts, err := attachment.Prepare(ev.Attachments, pdf)
+		if err != nil {
+			return emit(ihtml.ChatStreamEvent{Type: ihtml.ChatStreamTurnError, Error: err.Error(), ModelReady: true})
+		}
+		current, err = einoengine.UserMessage(current.Content, parts)
+		if err != nil {
+			return emit(ihtml.ChatStreamEvent{Type: ihtml.ChatStreamTurnError, Error: "当前模型不支持该附件。", ModelReady: true})
+		}
+	}
+	if cfg.Provider == ProviderCodex {
+		// The daemon handles retries internally. Replaying a broken stream may
+		// repeat an already executed tool and spend another subscription turn.
+		cfg.MaxModelRetries = -1
+	}
 	observation.updateConfig(cfg)
 	observation.start()
 	if strings.TrimSpace(cfg.Model) == "" {
@@ -811,10 +848,16 @@ func (s *session) enqueueTurn(parent, connection context.Context, ev *ihtml.Chat
 	if err != nil {
 		return emit(ihtml.ChatStreamEvent{Type: "turn_error", Error: userFacingError(err), ModelReady: true})
 	}
-	chatModel = withTurnBudget(chatModel, budget)
-	chatModel = trackChatModel(s, chatModel)
 	tl := &timeline{emit: emit, mode: mode}
 	rt := &runtime{svc: s.svc, user: s.user, confirmation: newConfirmationScope(s.sessionID, s.capabilityScope), cfg: cfg, mode: mode, signer: s.backend.signer, writeLimiter: s.backend.writeLimiter, hostCallbacks: s.backend.hostCallbacks, timeline: tl, apis: s.apis, apiBase: s.apiBase, inbound: s.inbound, inboundQuery: s.inboundQuery, access: s.access, inspect: s.inspect, budget: budget, session: s}
+	if cfg.Provider == ProviderCodex && mode == AgentModeFast && toolsEnabled {
+		chatModel, err = einoengine.WithCodexDispatcher(chatModel, nativeCodexTools(rt))
+		if err != nil {
+			return emit(ihtml.ChatStreamEvent{Type: ihtml.ChatStreamTurnError, Error: userFacingError(err), ModelReady: true})
+		}
+	}
+	chatModel = withTurnBudget(chatModel, budget)
+	chatModel = trackChatModel(s, chatModel)
 	// 系统提示注入"页面现状"清单: 省一次 ui_item_list 往返, 也防盲写撞 id。
 	// 所有模式指令和动态上下文都放在最终 HTML 回答契约之前。
 	trustedPrompt := []string{inventoryPrompt(parent, s.svc, s.user)}
@@ -1550,6 +1593,9 @@ func selectTurnModel(cfg Config, requested string) (Config, error) {
 		return cfg, err
 	}
 	cfg.Model = configured
+	if cfg.EnableCodex {
+		return selectDualModel(cfg, requested)
+	}
 	if cfg.AllowModelSelect {
 		if requested != "" {
 			cfg.Model = requested
@@ -1579,6 +1625,14 @@ func userFacingError(err error) (message string) {
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "模型响应超时，请稍后重试。"
+	}
+	switch {
+	case errors.Is(err, codex.ErrLogin):
+		return "请在运行服务的设备上用 ChatGPT 登录 Codex，再刷新模型列表。"
+	case errors.Is(err, codex.ErrIsolation):
+		return "本机 Codex 无法提供隔离工具会话，请检查版本和模型提供方。"
+	case errors.Is(err, codex.ErrNotInstalled):
+		return "运行服务的设备上找不到 Codex，请安装并登录后重试。"
 	}
 	var public UserFacingError
 	if errors.As(err, &public) {

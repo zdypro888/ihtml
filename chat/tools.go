@@ -1411,6 +1411,12 @@ func (t *semanticTool) InvokableRun(ctx context.Context, argumentsInJSON string,
 		return "", err
 	}
 	defer done()
+	return t.invoke(ctx, argumentsInJSON, compose.GetToolCallID(ctx))
+}
+
+// invoke runs under the caller's operation lease. A synchronous App Server
+// callback inherits its active model lease and must not acquire a second slot.
+func (t *semanticTool) invoke(ctx context.Context, argumentsInJSON, callID string) (string, error) {
 	args := map[string]any{}
 	if strings.TrimSpace(argumentsInJSON) == "" {
 		argumentsInJSON = "{}"
@@ -1423,7 +1429,7 @@ func (t *semanticTool) InvokableRun(ctx context.Context, argumentsInJSON string,
 	}
 	rt := t.rt
 	call := ihtml.ProposedToolCall{
-		ID:        normalizeToolCallID(compose.GetToolCallID(ctx), t.def.Name),
+		ID:        normalizeToolCallID(callID, t.def.Name),
 		Name:      t.def.Name,
 		Title:     t.def.Title,
 		Method:    "TOOL",

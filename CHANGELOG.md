@@ -4,6 +4,17 @@ The Go module and web runtime share the same release version.
 
 ## Unreleased
 
+## 0.8.0 — 2027-01-01
+
+- Add local Codex App Server support with ChatGPT sign-in. Existing API
+  configurations continue to work. Dual mode defaults to Codex and requires
+  explicit API selection.
+- Keep Fast tool calls in one isolated Codex turn until approval is needed.
+  Deep retains host orchestration for subtasks and approval checkpoints.
+- Add a standalone MCP server for UI tools. The host retains write approval.
+- Update with `go get github.com/zdypro888/ihtml@v0.8.0`. See the
+  [Codex setup guide](docs/codex.md) for examples and quota controls.
+
 ## 0.7.0 — 2026-12-29
 
 This is the first tagged release, following the 0.6.0 web runtime.

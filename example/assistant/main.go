@@ -31,13 +31,17 @@ import (
 func main() {
 	addr := flag.String("addr", "127.0.0.1:8901", "loopback listen address")
 	live := flag.Bool("live", false, "explicitly enable billable API calls")
+	useCodex := flag.Bool("codex", false, "use the local ChatGPT subscription")
 	flag.Parse()
+	if *useCodex && *live {
+		log.Fatal("choose either -live or -codex")
+	}
 	if !loopback(*addr) {
 		log.Fatal("this unauthenticated demo must bind to loopback")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	h, err := newDemo(ctx, *live, os.Getenv)
+	h, err := newDemoWithProvider(ctx, *live, *useCodex, os.Getenv)
 	if err != nil {
 		// Do not log SDK errors or configuration that may contain credentials.
 		log.Fatal("assistant demo could not initialize; check explicit server-side settings")
@@ -53,7 +57,9 @@ func main() {
 		h.Close()
 	}()
 	mode := "preview (no model API calls)"
-	if *live {
+	if *useCodex {
+		mode = "Codex (ChatGPT subscription)"
+	} else if *live {
 		mode = "live (billable model API calls enabled)"
 	}
 	log.Printf("assistant demo http://%s - %s", *addr, mode)
@@ -132,9 +138,20 @@ type demoHost struct {
 }
 
 func newDemo(ctx context.Context, live bool, getenv func(string) string) (*ihtml.Handler, error) {
+	return newDemoWithProvider(ctx, live, false, getenv)
+}
+func newDemoWithProvider(ctx context.Context, live, useCodex bool, getenv func(string) string) (*ihtml.Handler, error) {
 	var engine agent.Engine = &previewEngine{}
 	models := ihtml.ChatModels{Provider: "preview", PreviewOnly: true, CurrentModel: "preview", Models: []string{"preview"}, AgentModes: []string{"deep"}, RequestTimeoutMS: 120000}
-	if live {
+	if useCodex {
+		var err error
+		engine, err = native.New(ctx, native.Config{Provider: native.ProviderCodex, Model: "codex", TimeoutMS: 120000, SessionNamespace: "ihtml-assistant-demo"}, native.WithRuntimeStore(session.NewInMemoryStore[*schema.Message](nil)))
+		if err != nil {
+			return nil, err
+		}
+		models.Provider, models.CurrentModel, models.Models = "codex", "codex", []string{"codex"}
+		models.ModelReady, models.PreviewOnly = true, false
+	} else if live {
 		key, model := strings.TrimSpace(getenv("IHTML_ASSISTANT_API_KEY")), strings.TrimSpace(getenv("IHTML_ASSISTANT_MODEL"))
 		if key == "" || model == "" {
 			return nil, errors.New("explicit API key and model are required")

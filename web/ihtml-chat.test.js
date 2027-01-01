@@ -3406,3 +3406,29 @@ test('versioned task inspection opens the host review without an execution decis
   assert.equal(await page.locator('#b .ihtml-job button').count(), 0);
   assert.equal(await page.evaluate(()=>a.chat.tasks.opened), false);
 });
+
+test('dual model picker labels API billing and hides subscription quota when switching', async t => {
+  const page = await fixture(t, undefined, {}, true);
+  await page.evaluate(async () => {
+    const original = window.fetch;
+    window.fetch = async (url, options) => {
+      if (!new URL(url).pathname.endsWith('/api/chat/models')) return original(url, options);
+      return {ok:true,status:200,text:async()=>JSON.stringify({
+        model_ready:true,model_select:true,provider:'codex+api',current_model:'codex:default',
+        models:['codex:default','api:local'],codex_quota:[{minutes:300,used_percent:18}]
+      })};
+    };
+    window.a = ihtml.mountChat('#a', {locale:'en'});
+    await a.ready();
+  });
+  const input = page.locator('#a input.model');
+  const badge = page.locator('#a .ihtml-chat-toolbar .provider');
+  const quota = page.locator('#a .codex-quota');
+  await quota.waitFor({state:'visible'});
+  assert.equal(await input.inputValue(),'codex:default');
+  assert.equal(await badge.textContent(),'Codex');
+  assert.match(await quota.textContent(),/82%/);
+  await input.fill('api:local');
+  assert.equal(await badge.textContent(),'API');
+  assert.equal(await quota.isVisible(),false);
+});

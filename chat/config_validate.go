@@ -47,11 +47,17 @@ func configError(field, problem string) error {
 // authentication policies may impose additional deployment-specific rules.
 func (c Config) Validate() error {
 	provider := strings.TrimSpace(c.Provider)
-	if provider != ProviderOpenAI && provider != ProviderClaude {
-		return configError("Provider", "must be chat.ProviderOpenAI or chat.ProviderClaude")
+	if provider != ProviderCodex && provider != ProviderOpenAI && provider != ProviderClaude {
+		return configError("Provider", "must be chat.ProviderOpenAI, chat.ProviderClaude or chat.ProviderCodex")
 	}
 
-	if (c.OpenAIAPI != "" || c.ReasoningEffort != "") && provider != ProviderOpenAI {
+	if c.ShowCodexQuota && (!c.AllowModelSelect || provider != ProviderCodex && !c.EnableCodex) {
+		return configError("ShowCodexQuota", "requires a local Codex model chooser")
+	}
+	if c.EnableCodex && (provider == ProviderCodex || !c.AllowModelSelect || len(c.Model) > 252) {
+		return configError("EnableCodex", "requires an API provider with AllowModelSelect and a model up to 252 bytes")
+	}
+	if (c.OpenAIAPI != "" || c.ReasoningEffort != "" && provider != ProviderCodex) && provider != ProviderOpenAI {
 		return configError("OpenAIAPI", "OpenAI protocol and effort require provider openai")
 	}
 	switch c.OpenAIAPI {
@@ -64,12 +70,15 @@ func (c Config) Validate() error {
 	default:
 		return configError("ReasoningEffort", "unsupported reasoning effort")
 	}
-	_, _, err := validateProviderBaseURL(c.BaseURL)
-	if err != nil {
+	if provider == ProviderCodex {
+		if c.APIKey != "" || c.AuthToken != "" || c.BaseURL != "" || c.ModelFactory != nil {
+			return configError("Provider", "local Codex cannot use API credentials, BaseURL or ModelFactory")
+		}
+	} else if _, _, err := validateProviderBaseURL(c.BaseURL); err != nil {
 		return configError("BaseURL", err.Error())
 	}
 
-	if strings.TrimSpace(c.Model) == "" && !c.AllowModelSelect {
+	if provider != ProviderCodex && strings.TrimSpace(c.Model) == "" && !c.AllowModelSelect {
 		return configError("Model", "is required when AllowModelSelect is false")
 	}
 	if len(c.Model) > 256 || strings.ContainsFunc(c.Model, unicode.IsControl) {
@@ -248,6 +257,9 @@ func validateScopeLabel(value string) error {
 // exposing transport credentials and host safety policy.
 func validateGenerationConfig(c Config) error {
 	provider := strings.TrimSpace(c.Provider)
+	if provider == ProviderCodex && (c.MaxTokens != 0 || c.Temperature != 0 || c.TemperatureOverride != nil) {
+		return configError("Provider", "Codex does not expose MaxTokens or Temperature")
+	}
 	if c.MaxTokens < 0 || c.MaxTokens > 1<<20 {
 		return configError("MaxTokens", "must be between 0 and 1048576")
 	}

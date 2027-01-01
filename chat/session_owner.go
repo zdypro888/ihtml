@@ -149,6 +149,10 @@ func (s *session) enqueueUserMessage(parent context.Context, ev *ihtml.ChatClien
 		return errPendingTurnQueueFull
 	}
 	copyEvent := *ev
+	copyEvent.Attachments = append([]ihtml.ChatAttachment(nil), ev.Attachments...)
+	for i, a := range copyEvent.Attachments {
+		copyEvent.Attachments[i].Data = append([]byte(nil), a.Data...)
+	}
 	copyEvent.Messages = append([]ihtml.ChatMessage(nil), ev.Messages...)
 	if ev.ToolsEnabled != nil {
 		value := *ev.ToolsEnabled

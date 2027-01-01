@@ -402,6 +402,13 @@ type ProposedToolCall struct {
 	ConfirmationExpires int64 `json:"confirmation_expires,omitempty"`
 }
 
+// ChatQuotaWindow is a redacted usage snapshot for a local model chooser.
+type ChatQuotaWindow struct {
+	UsedPercent int   `json:"used_percent"`
+	Minutes     int64 `json:"minutes"`
+	ResetsAt    int64 `json:"resets_at,omitempty"`
+}
+
 // ChatModels 是 GET /api/chat/models 的响应。
 type ChatModels struct {
 	ProtocolVersion int    `json:"protocol_version"`
@@ -429,7 +436,8 @@ type ChatModels struct {
 	RequestTimeoutMS int64 `json:"request_timeout_ms"`
 	// ModelSelect 为 true 时前端展示模型选择器(默认隐藏——
 	// 模型是运维概念, 不该暴露给终端用户)。
-	ModelSelect bool `json:"model_select,omitempty"`
+	ModelSelect bool              `json:"model_select,omitempty"`
+	CodexQuota  []ChatQuotaWindow `json:"codex_quota,omitempty"`
 }
 
 // APISpec 描述宿主提供的一个业务 API, 用于告知 AI "有哪些接口可用"。
@@ -459,6 +467,15 @@ type ChatSessionContext struct {
 	// Access 是建立会话时的访问策略快照(只读时后端应隐藏/
 	// 拒绝写工具)。Service 还会在每次调用时动态重验，防止撤权空窗。
 	Access Access
+}
+
+// ChatAttachmentBackend opts into the built-in attachment composer and
+// a 6 MiB WebSocket envelope. The backend must validate each input part.
+type ChatAttachmentBackend interface{ ChatAttachmentsEnabled() bool }
+
+func (h *Handler) chatAttachmentsEnabled() bool {
+	b, ok := h.opts.chat.(ChatAttachmentBackend)
+	return ok && b.ChatAttachmentsEnabled()
 }
 
 // ChatBackend 为每条 WS 连接创建一个会话。子包 chat 提供基于 eino 的实现。
@@ -1189,6 +1206,7 @@ func (h *Handler) handleChatModels(w http.ResponseWriter, r *http.Request, user 
 		// ModelSelect=false 时模型是纯服务端运维配置。隐藏工具栏
 		// 不等于隐藏 API，因此响应本身也不得泄露名称/目录。
 		if !out.ModelSelect {
+			out.CodexQuota = nil
 			out.Provider = ""
 			out.CurrentModel = ""
 			out.Models = []string{}
@@ -1227,6 +1245,11 @@ func (h *Handler) chatConnectionAllowed(r *http.Request, user string) bool {
 }
 
 func (h *Handler) clientModelSelectionAllowed(ctx context.Context) bool {
+	// A local model picker can query the daemon for quota and available models.
+	// Do not repeat that work in every WebSocket handshake.
+	if policy, ok := h.opts.chat.(interface{ ChatModelSelectionEnabled() bool }); ok {
+		return policy.ChatModelSelectionEnabled()
+	}
 	lister, ok := h.opts.chat.(ModelLister)
 	if !ok {
 		return false
@@ -1323,7 +1346,11 @@ func (h *Handler) handleChatWS(w http.ResponseWriter, r *http.Request, user stri
 	}
 	defer session.Close()
 
-	conn.SetReadLimit(1 << 20)
+	if h.chatAttachmentsEnabled() {
+		conn.SetReadLimit(6 << 20)
+	} else {
+		conn.SetReadLimit(1 << 20)
+	}
 	_ = conn.SetReadDeadline(time.Now().Add(chatWSPongWait))
 	conn.SetPongHandler(func(string) error {
 		return conn.SetReadDeadline(time.Now().Add(chatWSPongWait))

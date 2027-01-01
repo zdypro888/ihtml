@@ -47,7 +47,12 @@ func main() {
 	configPath := flag.String("config", "", "服务端 JSON 配置文件（也可用 IHTML_CONFIG 指定）")
 	addr := flag.String("addr", "127.0.0.1:8899", "监听地址")
 	data := flag.String("data", "", "数据目录, 留空用内存存储")
+	useCodex := flag.Bool("codex", false, "使用本机 ChatGPT 登录的 Codex App Server（仅限本机）")
+	dual := flag.Bool("with-codex", false, "在 API 模型选择器中加入本机 Codex（默认选用订阅）")
 	flag.Parse()
+	if *useCodex && *dual {
+		log.Fatal("-codex 与 -with-codex 不能同时使用")
+	}
 	explicitFlags := make(map[string]bool)
 	flag.Visit(func(f *flag.Flag) { explicitFlags[f.Name] = true })
 
@@ -115,7 +120,9 @@ func main() {
 	}
 	var configuredChat *chat.Config
 	if !envBool("IHTML_AI_DISABLED") {
-		if fileConfig != nil {
+		if *useCodex {
+			configuredChat = codexConfig(probeBase, probeQuery)
+		} else if fileConfig != nil {
 			cfg, enabled, err := fileConfig.chatConfig(probeBase, probeQuery)
 			if err != nil {
 				log.Fatalf("AI 配置无效: %v", err)
@@ -123,14 +130,31 @@ func main() {
 			if enabled {
 				configuredChat = &cfg
 			}
+		} else if *dual {
+			var err error
+			configuredChat, err = localDualConfig(probeBase, probeQuery)
+			if err != nil {
+				log.Fatal("请检查 ~/.config/credentials 的 services.openai 项，或用 -codex 仅启用订阅")
+			}
 		} else if base := envFirst("IHTML_AI_BASE_URL", "ANTHROPIC_BASE_URL"); base != "" {
 			cfg := exampleChatConfig(base, probeBase, probeQuery)
 			configuredChat = &cfg
 			log.Printf("未指定 -config，使用兼容环境变量加载 AI；建议迁移到版本化服务端配置文件")
 		}
 	}
+	if *dual && !envBool("IHTML_AI_DISABLED") {
+		if configuredChat == nil {
+			log.Fatal("-with-codex 需要指定 API 配置")
+		}
+		configuredChat.EnableCodex = true
+		configuredChat.EnableAttachments = true
+		configuredChat.ShowCodexQuota = true
+	}
 	if configuredChat != nil {
 		cfg := *configuredChat
+		if (cfg.Provider == chat.ProviderCodex || cfg.EnableCodex) && !isLoopbackBind(*addr) {
+			log.Fatal("Codex 模式仅允许本机监听")
+		}
 		backend, err := chat.NewChecked(cfg)
 		if err != nil {
 			log.Fatalf("AI 配置无法启动: %v", err)

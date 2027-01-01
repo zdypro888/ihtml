@@ -452,6 +452,7 @@ html.ihtml-standalone.ihtml-embed .ihtml-root { min-height: 0; }
   padding: 10px 16px 0;
 }
 .ihtml-chat-toolbar.has-provider { grid-template-columns: auto minmax(0, 1fr) auto; }
+.ihtml-chat-toolbar .codex-quota { grid-column: 1 / -1; font-size: 12px; color: var(--ui-text); }
 .ihtml-chat-toolbar .provider {
   padding: 5px 8px; border: 1px solid var(--ui-primary-border); border-radius: 999px;
   color: var(--ui-primary); background: var(--ui-primary-soft);

@@ -18,6 +18,7 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	"github.com/zdypro888/ihtml"
+	"github.com/zdypro888/ihtml/agent/codex"
 	einoengine "github.com/zdypro888/ihtml/agent/eino"
 	"github.com/zdypro888/ihtml/internal/nilcheck"
 	"github.com/zdypro888/ihtml/modelcap"
@@ -40,6 +41,8 @@ func newChatModel(ctx context.Context, cfg Config) (einoModel.ToolCallingChatMod
 		return model, nil
 	}
 	switch strings.TrimSpace(cfg.Provider) {
+	case ProviderCodex:
+		return einoengine.NewChatModel(ctx, einoengine.Config{Provider: einoengine.ProviderCodex, Model: cfg.Model, TimeoutMS: int(cfg.RequestTimeout.Milliseconds()), ReasoningEffort: cfg.ReasoningEffort, CodexMaxResponseBytes: cfg.MaxProviderResponseBytes})
 	case ProviderOpenAI:
 		return newOpenAIChatModel(ctx, cfg)
 	case ProviderClaude:
@@ -350,7 +353,7 @@ func (m *claudeThinkingChatModel) Stream(ctx context.Context, input []*schema.Me
 // 先查网关"已加载实例"(Ollama 风格 /ollama/api/ps → /api/ps, 目录里的模型
 // 不等于能服务的模型), 查不到再退回 OpenAI 标准 GET /models 目录;
 // claude 不提供模型发现, 返回空列表让前端手填。
-func (b *Backend) Models(ctx context.Context) (ihtml.ChatModels, error) {
+func (b *Backend) providerModels(ctx context.Context) (ihtml.ChatModels, error) {
 	out := ihtml.ChatModels{
 		ProtocolVersion:  ihtml.ChatProtocolVersion,
 		Provider:         b.cfg.Provider,
@@ -364,6 +367,20 @@ func (b *Backend) Models(ctx context.Context) (ihtml.ChatModels, error) {
 	if b.cfg.EnableDeepAgent {
 		out.AgentModes = append(out.AgentModes, AgentModeDeep)
 		out.DeepApprovalResume = "manual_tool_only"
+	}
+	if strings.TrimSpace(b.cfg.Provider) == ProviderCodex {
+		models, current, err := (codex.Engine{}).Models(ctx)
+		if err != nil {
+			out.ModelReady = false
+			return out, nil
+		}
+		if out.CurrentModel == ProviderCodex && current != "" && out.ModelSelect {
+			out.CurrentModel = current
+		}
+		if out.ModelSelect {
+			out.Models = models
+		}
+		return out, nil
 	}
 	// Model discovery is an operational capability, not a prerequisite for
 	// using the server-locked model. Avoid an unnecessary credential-bearing

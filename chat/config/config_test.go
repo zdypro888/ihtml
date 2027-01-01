@@ -420,3 +420,20 @@ func TestProtocolVersionedConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexConfigWithoutSecretLookup(t *testing.T) {
+	loader := chatconfig.NewLoader(chatconfig.Options{Secrets: chatconfig.SecretResolverFunc(func(context.Context, chatconfig.SecretRef) ([]byte, error) {
+		t.Fatal("unexpected credential lookup")
+		return nil, nil
+	})})
+	const section = `{"schema_version":3,"enabled":true,"provider":"codex","enable_attachments":true,"agent":{"deep_enabled":true,"allow_model_select":true}}`
+	res, err := loader.DecodeSection(context.Background(), []byte(section))
+	if err != nil || !res.Enabled || !res.Config.EnableAttachments || !res.Config.EnableDeepAgent || !res.Config.ConfirmWrites || res.Config.Model != "codex" || res.Config.BaseURL != "" {
+		t.Fatal("Codex defaults", err)
+	}
+	for _, extra := range []string{`"base_url":"https://example.org"`, `"auth":{"type":"api_key","env":"SAMPLE"}`, `"enable_codex":true`} {
+		if _, err := loader.DecodeSection(context.Background(), []byte(section[:len(section)-1]+","+extra+"}")); err == nil {
+			t.Fatal("mixed credentials accepted")
+		}
+	}
+}
