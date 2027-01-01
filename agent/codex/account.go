@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/zdypro888/ihtml/internal/release"
 )
 
 var (
@@ -14,7 +15,7 @@ var (
 )
 
 func initialize(c *websocket.Conn) error {
-	if err := call(c, 1, "initialize", object{"clientInfo": object{"name": "ihtml", "version": "1.0"}, "capabilities": object{"experimentalApi": true}}, nil); err != nil {
+	if err := call(c, 1, "initialize", object{"clientInfo": object{"name": "ihtml", "version": release.Version}, "capabilities": object{"experimentalApi": true}}, nil); err != nil {
 		return err
 	}
 	if err := c.WriteJSON(object{"method": "initialized"}); err != nil {

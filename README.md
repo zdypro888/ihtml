@@ -73,7 +73,7 @@ asynchronous cancellation lanes while sharing the execution-context primitive.
 
 旧的 `ihtml.New` / `chat.New` 为兼容保留；新集成推荐 `NewHandler` / `NewChecked`，让所有配置错误在开始监听前返回。公共协议字符串均有导出常量，模型能力响应带 `protocol_version`。当前仍处于 pre-v1 阶段；发布 v1 前会继续保持新增优先、破坏性调整集中并提供迁移说明。
 
-完整兼容约定见 [COMPATIBILITY.md](COMPATIBILITY.md)，版本变更见 [CHANGELOG.md](CHANGELOG.md)。许可证为 [MIT](LICENSE)，最低 Go 版本以 `go.mod` 为准，当前为 1.27.5。CI 同时验证模块最低版本与最新稳定版。当前版本为 `v0.8.1`。
+完整兼容约定见 [COMPATIBILITY.md](COMPATIBILITY.md)，版本变更见 [CHANGELOG.md](CHANGELOG.md)。许可证为 [MIT](LICENSE)，最低 Go 版本以 `go.mod` 为准，当前为 1.27.5。CI 同时验证模块最低版本与最新稳定版。当前版本为 `v0.8.2`。
 
 ### 独立 AI 助手与复用指南
 
@@ -295,7 +295,7 @@ go run ./example -data ./uidata  # 文件持久化
 | `go run ./example -config example/ihtml.local.json -with-codex` | 在已有 OpenAI 兼容或 Claude 配置上加 Codex。配置需开启 `agent.allow_model_select` |
 | `go run ./example/assistant -codex` | 仅对话的宿主接入示例 |
 
-双模式首次选中 `codex:default`。在模型选择器中用 `codex:` 选择订阅模型，用 `api:` 选择按 API 计费的模型。浏览器记住上次选择。Codex 不可用时不会自动转为 API。刷新模型列表会同步可用的订阅额度窗口。目录里的 API 模型可能不支持对话或工具。
+双模式首次选中 `codex:default`。在模型选择器中用 `codex:` 选择订阅模型，用 `api:` 选择按 API 计费的模型。浏览器只保存双模式下的 Codex 偏好。付费 API 的选择仅在当前对话内有效，新建对话时回到 Codex。Codex 不可用时不会自动转为 API。刷新模型列表会同步可用的订阅额度窗口。手机和桌面均可在加载失败后重试，草稿会保留。目录里的 API 模型可能不支持对话或工具。
 
 两种模式共用 Fast、Deep、UI 工具和审批流程。试试「在首页增加一个计数器，点击按钮加一，样式随主题变化」。检查确认卡中的源码再批准。私有模型历史按提供方和模型隔离，切换后不会把上一个模型的对话发给新模型。已保存的页面、工具可读数据和当前页面上下文仍由同一用户共享。
 
@@ -325,7 +325,7 @@ go run ./example -config example/ihtml.local.json
 }
 ```
 
-密钥文件必须是绝对路径、普通非符号链接文件，Unix 权限为 `0600` 或 `0400`。配置采用严格 JSON：限制 64 KiB、拒绝未知字段/重复键/尾随文档，并在监听端口前校验 Provider、HTTPS BaseURL、模型、认证、Thinking、Deep 预算与超时；显式配置无效会终止启动，绝不会静默降级到模拟助手。当前 AI schema 是 v3。v1 和 v2 继续按各自的字段集严格读取。v2 引入资源上限、模型重试、工具额度和会话 namespace。v3 在 AI section 顶层增加 `openai_api`（`auto`、`responses` 或 `chat_completions`）和 `reasoning_effort`。只在 OpenAI Provider 使用这两个字段。普通对话可设为 `medium`，短请求的最低推理档由 `modelcap` 根据实际模型决定。`IHTML_AI_DISABLED=1` 可作为紧急熔断。
+密钥文件必须是绝对路径、普通非符号链接文件，Unix 权限为 `0600` 或 `0400`。配置采用严格 JSON：限制 64 KiB、拒绝未知字段/重复键/尾随文档，并在监听端口前校验 Provider、HTTPS BaseURL、模型、认证、Thinking、Deep 预算与超时；显式配置无效会终止启动，绝不会静默降级到模拟助手。当前 AI schema 是 v3。v1 和 v2 继续按各自的字段集严格读取。v2 引入资源上限、模型重试、工具额度和会话 namespace。v3 在 AI section 顶层增加 `openai_api`、`reasoning_effort`、`enable_codex`、`show_codex_quota` 和 `enable_attachments`，支持 `provider: "codex"`。只有 OpenAI API 接受 `openai_api`（`auto`、`responses` 或 `chat_completions`）。OpenAI API 和 Codex 均可配置模型支持的 `reasoning_effort`。普通对话可设为 `medium`，短请求的最低推理档由 `modelcap` 根据实际模型决定。`IHTML_AI_DISABLED=1` 可作为紧急熔断。
 
 这套加载能力不是 example 私有代码。第三方宿主可直接导入 `github.com/zdypro888/ihtml/chat/config`：
 
@@ -485,6 +485,8 @@ Item 样式引用 CSS 变量即可自动适配换肤与明暗模式：
 | Revision | 每份快照仍逐项满足 Item/Page/Template 契约 | ≤ 4096 份 (`MaxRevisionsPerUser`)；全部快照的 Item/Page/Template 源数据保守估算合计 ≤ 64 MiB (`MaxUserRevisionBytes`) |
 
 第三方 `Store` / `UserStateStore` 的返回值也会在复制、返回或继续写入前重新校验。任一结构损坏或超过上述硬上限时，Handler 会 fail-closed 返回错误，不会静默截断或暴露部分状态。升级已有部署前应离线扫描并迁移、裁剪或清理超限记录；超限后不能依赖普通 Handler API 自行“读出来再清理”。
+
+调低 `Limits.MaxKVKeysPerUser` 或 `WithMaxRevisions` 后，`ExportUser` 仍会完整导出符合硬上限的已有数据。恢复时，`ImportUser` 会检查目标环境的当前配额。若备份超出目标配额，请先调整配置或离线整理备份。
 
 Template 只定义可复用结构。新业务 Item 通过 `Item.Meta["slot"] == Slot.id` 绑定；`TemplateVersion.Placements` 仅用于旧 `layout.*` 迁移或明确的页面实例覆盖，模板编辑器不应因创建 Container/Slot 而写入业务 ItemID。Slot 缺失、已删除或 Placement 标记 `unassigned` 时，运行时把 Item 追加到 Root 末尾，不能静默隐藏。
 
@@ -725,6 +727,8 @@ SDK 将同一签名提案轮次中同类操作汇总为一张卡：展示公共�
 `agent.ReportProgress(ctx, progress.Snapshot{Message: "正在核对范围", Phase: "核对", Counters: []progress.Counter{{Label: "已处理", Unit: "个文件", Current: 7, Total: &total}}, UpdatedAt: receiptTime})` 通过当前执行通道发布事实；`agent.PollUntil` 的探针也可返回 `ProgressSnapshot`。没有结构化报告通道时自动退回原有文字摘要。
 
 计数由业务系统提供完整范围，未知总量保持 `nil`，不得用分页样例推算。可提供 `State`（running/queued/waiting/cooldown）、`WaitReason` 和 `RetryAt`；它们不改变执行、批准或完成状态。最多8项计数，负数、总量小于当前值及非法状态被拒绝。`UpdatedAt` 是原回执时间，回放不会改成重连时间。UI 折叠时展示简短摘要，展开保留完整明细；不会根据计数自行计算百分比或宣布完成。
+
+宿主可用 `TaskRuntime.ReadTasks(ctx, scope, ids, allowed)` 读取任务并传递请求取消信号。原有 `Read` 仍可使用。`Wait` 的等待时间为零时只查一次，正数时包含存储查询时间。到期后返回最近一次成功读取的完整状态，首次查询仍未完成时返回超时错误。取消等待不会取消原任务。
 
 受管调用将最后一份有效进度保存到 `TaskInfo.Progress`，`task_read`、`task_wait` 与跨实例读取都得到原时间的快照。运行时独立观察 `ReportProgress` 和 `ReportStatus`，宿主替换界面 reporter 不会取消持久记录。首条及时写入，高频报告合并为每秒一次维护写，Handler 返回前再保存最后快照；沿用原租约和 CAS，迟到进度不能改变终态或抢回执行权。进度缺失就保留缺失，不生成虚构百分比。
 

@@ -35,12 +35,7 @@ func TestDaemon(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			// Short path for Darwin's sockaddr_un.
-			dir, err := os.MkdirTemp("/tmp", "ihtml-")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer os.RemoveAll(dir)
+			dir := testSocketDir(t)
 			path := dir + "/rpc"
 			l, err := net.Listen("unix", path)
 			if err != nil {

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net"
 	"net/http"
-	"os"
 	"testing"
 	"time"
 
@@ -19,11 +18,7 @@ import (
 func TestNativeChain(t *testing.T) {
 	for _, mode := range []string{"complete", "duplicate", "otherturn", "host", "check"} {
 		t.Run(mode, func(t *testing.T) {
-			dir, err := os.MkdirTemp("/tmp", "ih-test-")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer os.RemoveAll(dir)
+			dir := testSocketDir(t)
 			l, err := net.Listen("unix", dir+"/rpc")
 			if err != nil {
 				t.Fatal(err)

@@ -56,6 +56,10 @@ func TestScopedTools(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer client.Close()
+		info := client.InitializeResult().ServerInfo
+		if info == nil || info.Name != "ihtml" || info.Version != ihtml.UIVersion {
+			t.Fatalf("unexpected MCP implementation: %+v", info)
+		}
 		list, err := client.ListTools(ctx, nil)
 		if err != nil {
 			t.Fatal(err)

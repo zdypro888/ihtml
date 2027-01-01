@@ -49,6 +49,7 @@
  * For chat alone, load ihtml-chat.css and ihtml-chat.js. */
 (() => {
   'use strict';
+  const runtimeVersion = '0.8.2';
   const doc = document;
   const lib = window.__ihtmlLib || { makeT: () => (k) => k, fmt: {}, util: {}, chart: {} };
   let instanceSeq = 0;
@@ -5321,7 +5322,7 @@
 
     /* ---------- 实例 API ---------- */
     const api = {
-      version: '0.8.1',
+      version: runtimeVersion,
       root: rootEl,
       params: pageParams,
       user: '',
@@ -5647,7 +5648,7 @@
   }
   const compatibilityReservedKeys = new Set(['version', 'mounted', 'instances', 'mount', 'mountChat', 'createView', 'workspaceReady', 'chatAttachments', 'observeNotifications', '__primary']);
   const globalAPI = {
-    version: '0.8.1',
+    version: runtimeVersion,
     mounted: false,
     get workspaceReady() { return typeof lib.createWorkspace === 'function'; },
     __primary: null,

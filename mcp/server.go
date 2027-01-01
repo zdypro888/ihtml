@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/zdypro888/ihtml/internal/release"
 	"github.com/zdypro888/ihtml/uitools"
 )
 
@@ -21,7 +22,7 @@ func NewServer(rt uitools.Runtime, propose Propose) (*sdk.Server, error) {
 	if rt.Service == nil {
 		return nil, uitools.ErrInvalidRuntime
 	}
-	server := sdk.NewServer(&sdk.Implementation{Name: "ihtml", Version: "1.0.0"}, nil)
+	server := sdk.NewServer(&sdk.Implementation{Name: "ihtml", Version: release.Version}, nil)
 	tools := uitools.ReadTools()
 	if propose != nil {
 		tools = append(tools, uitools.WriteTools()...)

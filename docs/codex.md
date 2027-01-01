@@ -17,10 +17,14 @@ backend, err := chat.NewChecked(chat.Config{
 
 - 使用版本 3 的 `provider: "codex"` 时省略 `base_url` 和 `auth`。不接受 API 专用的 `openai_api`、温度和 token 上限。可选择具体模型和该模型支持的 `reasoning_effort`。默认模型别名为 `codex`。
 - 对 API 配置设置 `EnableCodex` 后，双模式使用 `codex:default`、`codex:<模型名>`、`api:<模型名>`。只接受明确的前缀，留空走 Codex。每轮复制配置，切到 Codex 时清除 API 地址、密钥、协议及专属生成参数。已有 API 的访问策略、工具、限流和写入确认仍然生效。
-- 双模式只在当前对话内保留付费 API 选择。重新打开页面或新建对话时回到 Codex。若模型列表查询失败，`codex_unavailable` 会提示检查登录，可刷新列表或手动选择 API。系统不会自动切换计费渠道。
+- 双模式只在当前对话内保留付费 API 选择。重新打开页面或新建对话时回到 Codex。若本机 Codex 查询失败，`codex_unavailable` 会提示检查登录，可刷新列表或手动选择 API。系统不会自动切换计费渠道。
 - 使用动态配置时，按 `RuntimeConfigRequest.Provider` 区分同名模型。仅为支持相应参数的 API 返回温度、思考预算或 token 上限。
 - `enable_attachments` 启用独立页面上传和 6 MiB WebSocket 输入帧。附件经 `attachment.Prepare` 校验，转换后总计最多 4 MiB。支持文本、Office 提取文本、PNG/JPEG 和视频抽帧。原生 PDF 只开放给 OpenAI Responses。历史可能包含附件，请按数据保留策略配置存储、容量和过期时间。
 - Codex 登录属于服务进程所在设备。界面身份隔离不会创建新的订阅账号。示例只允许本机监听。部署到多用户环境前需自行按用户隔离执行环境、数据和授权。
+
+## 模型列表与重试
+
+双模式下，API 和 Codex 的模型列表并行加载。Codex 在同一条已登录连接上读取模型与可选额度。额度查询失败时，仍可选择已加载的模型。若整个模型列表请求失败，手机和桌面都可点刷新重试。草稿保留，列表恢复前不会发送消息。切换登录身份后，客户端清除旧模型选择和额度显示。
 
 ## 执行方式
 

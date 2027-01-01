@@ -16,6 +16,8 @@ third-party integrations may rely on while the API approaches v1.
   `chat/config.NewLoaderChecked`.
 - Protocol strings have exported constants. JSON/WS additions are additive
   within a protocol version; incompatible wire changes require a new version.
+- The UI, MCP server and Codex client report the release version. Wire
+  protocols and persisted data retain their own version numbers.
 
 ## Configuration and data
 
@@ -35,10 +37,12 @@ third-party integrations may rely on while the API approaches v1.
 - A strict reader rejects unknown fields, duplicate keys, trailing documents,
   and unsupported versions. Lenient parsing is not part of the contract.
 - A new reader must continue to read every schema version it claims to support.
-- AI configuration schema v2 is current and the loader continues to read the
-  frozen v1 shape. Runtime ceilings, retries, tool discovery/budgets,
-  summarization, and application scope are v2-only fields; a strict v1 document
-  rejects them instead of silently adopting semantics introduced later.
+- AI configuration schema v3 is current. The loader keeps the strict v1 and
+  v2 shapes. Version 2 introduced resource ceilings, retries, tool budgets,
+  summarization and application scope. Version 3 adds `openai_api`,
+  `reasoning_effort`, `enable_codex`, `show_codex_quota` and `enable_attachments`.
+  Local Codex uses the device's ChatGPT login and takes no API credentials.
+  In dual mode, only an explicit `api:` choice selects API billing.
 - Secret values are never configuration fields. Only explicit references are
   passed to the host's `SecretResolver`.
 - Store values have snapshot ownership: implementations and callers must not
@@ -75,6 +79,9 @@ third-party integrations may rely on while the API approaches v1.
   state. Before upgrading a deployment that may contain legacy oversized data,
   scan and migrate, trim, or remove those records offline. Once rejected, such
   data may not be readable through ordinary Handler APIs for in-band cleanup.
+- `ExportUser` preserves complete existing records within the hard limits even
+  after a reduction in public KV or revision quotas. `ImportUser` validates
+  the destination's current quotas before replacing any data.
 - `WithMaxRevisions` is a retention target inside the immutable revision safety
   envelope. Its default is 50; `WithMaxRevisions(0)` removes that lower
   count-based target but still trims at `MaxRevisionsPerUser` (4096) and
@@ -239,7 +246,7 @@ third-party integrations may rely on while the API approaches v1.
   ceiling: accepted snapshots keep per-turn order, but overload or an exporter
   that ignores its context may drop later snapshots without failing the turn.
 - Model output has local hard boundaries independent of provider token/usage
-  claims. Defaults (and accepted schema-v2 / `NewChecked` ranges) are: provider
+  claims. Defaults (and accepted v2, v3 and `NewChecked` ranges) are: provider
   response body 8 MiB (1..64 MiB), each model call 1 MiB (64 KiB..16 MiB), the
   shared turn 4 MiB (64 KiB..64 MiB and never below the per-call value), model
   stream events 4096 (16..65536), the visible final answer 256 KiB
@@ -249,14 +256,14 @@ third-party integrations may rely on while the API approaches v1.
   summarization and final repair calls. Visible answer and reasoning projections
   are separate from the model-output budget, and streamed text is coalesced
   into bounded delta frames.
-  Schema-v2 exposes these as `max_provider_response_bytes`,
+  Versions 2 and 3 expose these as `max_provider_response_bytes`,
   `max_model_output_bytes_per_call`, `max_model_output_bytes_per_turn`,
   `max_model_output_events_per_turn`, `max_assistant_message_bytes`, and
   `max_reasoning_bytes_per_turn` under `ai.agent`. Zero selects safe defaults;
   checked/programmatic and strict JSON configuration reject values outside the
   ranges above, so these safety boundaries cannot be disabled.
   Frozen schema-v1 documents cannot name the fields and receive the same safe
-  runtime defaults when loaded by a v2 reader. Programmatic limit failures wrap
+  runtime defaults in the current reader. Programmatic limit failures wrap
   `chat.ErrModelOutputLimit` and expose `*chat.ModelOutputLimitError`.
 - One `Backend` now enforces a single in-process owner for each scoped session
   ID. A reconnect takes ownership without waiting in the WebSocket read path,
@@ -284,7 +291,7 @@ at least one minor release after deprecation unless retaining it creates a
 direct security vulnerability.
 
 The repository license is MIT (see `LICENSE`) and the minimum supported Go
-version is the `go` directive in `go.mod` (currently 1.25.0, verified in CI
+version is the `go` directive in `go.mod` (currently 1.27.5, verified in CI
 alongside the latest stable release). Release tags must still be chosen and
 published by the project owner before representing the module as a stable v1
 dependency.

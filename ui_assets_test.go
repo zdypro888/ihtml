@@ -6,10 +6,17 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
 )
+
+func TestReleaseTagMatchesAssets(t *testing.T) {
+	if tag := os.Getenv("IHTML_RELEASE_TAG"); tag != "" && tag != "v"+UIVersion {
+		t.Fatalf("tag %q does not match implementation version v%s", tag, UIVersion)
+	}
+}
 
 func TestUIAssetsHTTP(t *testing.T) {
 	h := UIAssets()
@@ -184,7 +191,7 @@ func TestChatAssetsExcludeEditorsAndSupportIncrementalWorkspace(t *testing.T) {
 			}
 		}
 	}
-	if !strings.Contains(fetch("/ihtml-chat.js", "identity"), "version: '"+UIVersion+"'") {
+	if !strings.Contains(fetch("/ihtml-chat.js", "identity"), "const runtimeVersion = '"+UIVersion+"'") {
 		t.Fatal("UIVersion must match the version exposed by the runtime")
 	}
 	for _, needle := range []string{"const templateStudio =", "const itemEditor =", "new EventSource(", "function activateScripts("} {

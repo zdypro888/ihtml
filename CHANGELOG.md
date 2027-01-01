@@ -4,6 +4,22 @@ The Go module and web runtime share the same release version.
 
 ## Unreleased
 
+## 0.8.2 — 2027-01-01
+
+- Check KV and snapshot limits before committing writes. Preserve full backups
+  when admission quotas shrink and restore legacy data after canceled writes.
+  Keep queued UI events independent of subsequent changes to caller data.
+- Reduce copying in the file store, KV updates, chat history and in-memory
+  authorization. A missing history read or a failed append no longer evicts
+  another session. Recheck grant expiry when activating or claiming a target.
+- Load Codex and API catalogs concurrently. Share the Codex connection for
+  optional quota queries. Keep drafts and offer retry on desktop and mobile
+  when discovery fails. Clear account-specific UI state on identity changes.
+- Add `TaskRuntime.ReadTasks` for cancelable reads. Include storage reads in
+  positive wait deadlines and make a zero-duration poll read just once.
+- Update the MCP Go SDK to v1.9.1. Align MCP and Codex implementation versions
+  with the embedded UI and check the release tag in CI.
+
 ## 0.8.1 — 2027-01-01
 
 - Keep paid API selection within the current dual-mode conversation. Report

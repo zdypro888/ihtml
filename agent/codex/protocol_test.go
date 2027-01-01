@@ -6,9 +6,30 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
+
+// Leave room for the filename in Darwin's short sockaddr_un. Other
+// platforms normally use the system temp directory, including Windows.
+func testSocketDir(t *testing.T) string {
+	t.Helper()
+	base := os.TempDir()
+	if runtime.GOOS != "windows" && len(base) > 80 {
+		base = "/tmp"
+	}
+	dir, err := os.MkdirTemp(base, "ih-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Error(err)
+		}
+	})
+	return dir
+}
 
 // Optional check of an installed CLI. No credentials, login request,
 // tools executed, turn/start or external listener. Use a throwaway profile
@@ -21,11 +42,7 @@ func TestOfflineProtocol(t *testing.T) {
 	if !filepath.IsAbs(path) {
 		t.Fatal("expected absolute CLI path")
 	}
-	dir, err := os.MkdirTemp("/tmp", "ih-probe-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(dir)
+	dir := testSocketDir(t)
 	for _, name := range []string{"work", "home", "profile", "tmp"} {
 		if err := os.Mkdir(filepath.Join(dir, name), 0700); err != nil {
 			t.Fatal(err)

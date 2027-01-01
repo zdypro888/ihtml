@@ -5,12 +5,12 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
-	"os"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/zdypro888/ihtml/internal/release"
 )
 
 func TestCatalogOneConnection(t *testing.T) {
@@ -18,11 +18,7 @@ func TestCatalogOneConnection(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			dir, err := os.MkdirTemp("/tmp", "ih-account-")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer os.RemoveAll(dir)
+			dir := testSocketDir(t)
 			path := dir + "/rpc"
 			listener, err := net.Listen("unix", path)
 			if err != nil {
@@ -49,6 +45,13 @@ func TestCatalogOneConnection(t *testing.T) {
 					}
 					var result object
 					switch method {
+					case "initialize":
+						var p struct {
+							ClientInfo struct{ Name, Version string }
+						}
+						if json.Unmarshal(f.Params, &p) != nil || p.ClientInfo.Name != "ihtml" || p.ClientInfo.Version != release.Version {
+							t.Errorf("unexpected App Server implementation: %+v", p.ClientInfo)
+						}
 					case "initialized":
 						continue
 					case "account/read":
