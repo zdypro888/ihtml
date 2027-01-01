@@ -12,6 +12,7 @@ import (
 	"hash/fnv"
 	"maps"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -191,6 +192,15 @@ func (h *Handler) publishEvents(user string, events ...Event) {
 	}
 	if _, ordered := h.opts.broadcaster.(orderedIncrementalBroadcaster); ordered {
 		for _, ev := range events {
+			// A publisher may enqueue the payload for later SSE serialization.
+			// Isolate metadata supplied by callers and slices returned to callers.
+			if ev.Items != nil {
+				ev.Items = cloneItems(ev.Items)
+			}
+			if ev.Templates != nil {
+				ev.Templates = cloneTemplates(ev.Templates)
+			}
+			ev.IDs = slices.Clone(ev.IDs)
 			h.metric("events_published", 1)
 			h.opts.broadcaster.Publish(user, ev)
 		}
@@ -939,8 +949,7 @@ func (h *Handler) KVCompareAndSet(ctx context.Context, user, key string, value j
 			if err := checkKVQuota(before.KV, key, h.opts.limits.MaxKVKeysPerUser); err != nil {
 				return UserState{}, err
 			}
-			next := cloneUserState(before)
-			next.KV[key] = append(json.RawMessage(nil), value...)
+			next := withKVValue(before, key, value)
 			wrote = true
 			return next, nil
 		})
@@ -964,7 +973,7 @@ func (h *Handler) KVCompareAndSet(ctx context.Context, user, key string, value j
 			return "", newKVConflict(key, expectedRevision, currentRevision, current, exists)
 		}
 		if !exists || !bytes.Equal(current, value) {
-			if err := h.checkLegacyKVQuota(ctx, user, key); err != nil {
+			if err := h.checkLegacyKVQuota(ctx, user, key, value); err != nil {
 				return "", err
 			}
 			if err := h.store.KVSet(ctx, user, key, value); err != nil {
@@ -1005,15 +1014,14 @@ func (h *Handler) KVSet(ctx context.Context, user, key string, value json.RawMes
 			if err := checkKVQuota(before.KV, key, h.opts.limits.MaxKVKeysPerUser); err != nil {
 				return UserState{}, err
 			}
-			next := cloneUserState(before)
-			next.KV[key] = append(json.RawMessage(nil), value...)
+			next := withKVValue(before, key, value)
 			return next, nil
 		}); err != nil {
 			return err
 		}
 	} else {
 		// 旧 Store 无条件写能力，保留历史路径和进程内 userLock 语义。
-		if err := h.checkLegacyKVQuota(ctx, user, key); err != nil {
+		if err := h.checkLegacyKVQuota(ctx, user, key, value); err != nil {
 			return err
 		}
 		if err := h.store.KVSet(ctx, user, key, value); err != nil {
@@ -1024,6 +1032,16 @@ func (h *Handler) KVSet(ctx context.Context, user, key string, value json.RawMes
 	h.publish(user, Event{Type: "kv", Key: key})
 	h.audit(ctx, user, "kv.set", "", "", map[string]any{"key": key})
 	return nil
+}
+
+// Versioned writers replace a single entry in an owned snapshot. Keep the
+// other raw values and revisions immutable until the Store copies or persists
+// the new state. A legacy Store still needs its original for compensation.
+func withKVValue(before UserState, key string, value json.RawMessage) UserState {
+	next := before
+	next.KV = maps.Clone(before.KV)
+	next.KV[key] = value
+	return next
 }
 
 // checkKVQuota 在一个已读取的完整状态上判定新键配额。
@@ -1046,10 +1064,10 @@ func checkKVQuota(kv map[string]json.RawMessage, key string, limit int) error {
 	return nil
 }
 
-func (h *Handler) checkLegacyKVQuota(ctx context.Context, user, key string) error {
-	if strings.HasPrefix(key, reservedKVPrefix) {
-		return nil
-	}
+// Legacy stores cannot report aggregate KV usage atomically. While holding
+// the user lock, use the maximum sizes of untouched entries to avoid reading
+// all their values on the usual small-store path.
+func (h *Handler) checkLegacyKVQuota(ctx context.Context, user, key string, value json.RawMessage) error {
 	keys, err := h.store.KVKeys(ctx, user)
 	if err != nil {
 		return err
@@ -1058,8 +1076,8 @@ func (h *Handler) checkLegacyKVQuota(ctx context.Context, user, key string) erro
 		return fmt.Errorf("too many kv entries: %d > %d", len(keys), MaxKVEntriesPerUser)
 	}
 	seen := make(map[string]struct{}, len(keys))
-	n := 0
-	exists := false
+	public := 0
+	upper := int64(len(key) + len(value))
 	for _, existing := range keys {
 		if err := validateKVKey(existing); err != nil {
 			return fmt.Errorf("stored kv key is invalid: %w", err)
@@ -1068,18 +1086,40 @@ func (h *Handler) checkLegacyKVQuota(ctx context.Context, user, key string) erro
 			return fmt.Errorf("duplicate stored kv key %q", existing)
 		}
 		seen[existing] = struct{}{}
-		if existing == key {
-			exists = true
+		if existing != key {
+			upper += int64(len(existing) + storedKVValueLimit(existing))
 		}
 		if !strings.HasPrefix(existing, reservedKVPrefix) {
-			n++
+			public++
 		}
 	}
-	if exists {
-		return nil
+	if _, exists := seen[key]; !exists {
+		if len(keys) >= MaxKVEntriesPerUser {
+			return fmt.Errorf("too many kv entries: %d > %d", len(keys)+1, MaxKVEntriesPerUser)
+		}
+		if limit := h.opts.limits.MaxKVKeysPerUser; !strings.HasPrefix(key, reservedKVPrefix) && limit > 0 && public >= limit {
+			return fmt.Errorf("kv keys quota exceeded (%d); 请清理不再使用的键", limit)
+		}
 	}
-	if limit := h.opts.limits.MaxKVKeysPerUser; limit > 0 && n >= limit {
-		return fmt.Errorf("kv keys quota exceeded (%d); 请清理不再使用的键", limit)
+	for _, existing := range keys {
+		if upper <= MaxUserKVBytes {
+			return nil
+		}
+		if existing == key {
+			continue
+		}
+		raw, err := h.store.KVGet(ctx, user, existing)
+		if err != nil {
+			return fmt.Errorf("read kv %q: %w", existing, err)
+		}
+		limit := storedKVValueLimit(existing)
+		if len(raw) > limit {
+			return fmt.Errorf("stored kv value %q exceeds %d bytes", existing, limit)
+		}
+		upper -= int64(limit - len(raw))
+	}
+	if upper > MaxUserKVBytes {
+		return fmt.Errorf("kv data exceeds %d bytes per user", MaxUserKVBytes)
 	}
 	return nil
 }
@@ -1146,7 +1186,7 @@ func (h *Handler) ReportErrors(ctx context.Context, user string, errs []PageErro
 		return nil
 	}
 	// 不修改调用方切片；CAS 冲突重试也始终使用同一份规范化输入。
-	normalized := append([]PageError(nil), errs...)
+	normalized := append([]PageError(nil), errs[:min(len(errs), MaxPageErrors)]...)
 	now := time.Now()
 	for i := range normalized {
 		if normalized[i].Time.IsZero() {
@@ -1162,12 +1202,25 @@ func (h *Handler) ReportErrors(ctx context.Context, user string, errs []PageErro
 	lock.Lock()
 	defer lock.Unlock()
 
+	// Keep the newest complete records that fit after JSON escaping. The
+	// per-field limits alone do not bound the encoded size of control characters.
 	merge := func(current []PageError) (json.RawMessage, error) {
-		merged := append(append([]PageError(nil), normalized...), current...)
-		if len(merged) > MaxPageErrors {
-			merged = merged[:MaxPageErrors]
+		merged := append(normalized, current[:min(len(current), MaxPageErrors-len(normalized))]...)
+		raw := []byte{'['}
+		for i := range merged {
+			entry, err := json.Marshal(merged[i])
+			if err != nil {
+				return nil, err
+			}
+			if len(raw)+len(entry)+2 > maxInternalKVValueSize {
+				break
+			}
+			if i != 0 {
+				raw = append(raw, ',')
+			}
+			raw = append(raw, entry...)
 		}
-		return json.Marshal(merged)
+		return append(raw, ']'), nil
 	}
 
 	if _, versioned := h.store.(VersionedUserStateStore); versioned {
@@ -1180,13 +1233,11 @@ func (h *Handler) ReportErrors(ctx context.Context, user string, errs []PageErro
 			if err != nil {
 				return UserState{}, err
 			}
-			next := cloneUserState(before)
-			next.KV[errorsKVKey] = raw
-			return next, nil
+			return withKVValue(before, errorsKVKey, raw), nil
 		}); err != nil {
 			return err
 		}
-		h.recordReportedErrors(len(normalized))
+		h.recordReportedErrors(len(errs))
 		return nil
 	}
 
@@ -1199,21 +1250,29 @@ func (h *Handler) ReportErrors(ctx context.Context, user string, errs []PageErro
 	if err != nil {
 		return err
 	}
+	if err := h.checkLegacyKVQuota(ctx, user, errorsKVKey, raw); err != nil {
+		return err
+	}
 	if err := h.store.KVSet(ctx, user, errorsKVKey, raw); err != nil {
 		return err
 	}
-	h.recordReportedErrors(len(normalized))
+	h.recordReportedErrors(len(errs))
 	return nil
 }
 
 func clip(s string, max int) string {
-	if len(s) <= max {
-		return s
+	// JSON expands invalid UTF-8 to U+FFFD. Normalize only the bounded
+	// prefix, then reapply the field limit if replacement expanded it.
+	if len(s) > max {
+		for max > 0 && !utf8.RuneStart(s[max]) {
+			max--
+		}
+		s = s[:max]
 	}
-	for max > 0 && !utf8.RuneStart(s[max]) {
-		max--
+	if !utf8.ValidString(s) {
+		return clip(strings.ToValidUTF8(s, "\uFFFD"), max)
 	}
-	return s[:max]
+	return s
 }
 
 /* ---------- 页面注册表 (存于保留 KV, v2 起随 Revision 一起快照) ---------- */
@@ -1310,7 +1369,9 @@ func (h *Handler) readUserStateLocked(ctx context.Context, user string) (UserSta
 		if err := validateStoredUserState(state, 0); err != nil {
 			return UserState{}, err
 		}
-		return cloneUserState(state), nil
+		// UserStateStore transfers an owned snapshot. Mutations build their
+		// own next state and ExportUser returns this snapshot to the caller.
+		return state, nil
 	}
 	state := UserState{KV: make(map[string]json.RawMessage)}
 	var err error
@@ -1402,10 +1463,7 @@ func (h *Handler) readUserStateLocked(ctx context.Context, user string) (UserSta
 	return state, nil
 }
 
-func applyLegacyUserState(ctx context.Context, store Store, user string, state UserState) error {
-	if err := store.EraseUser(ctx, user); err != nil {
-		return err
-	}
+func populateLegacyUserState(ctx context.Context, store Store, user string, state UserState) error {
 	if err := store.ReplaceItems(ctx, user, state.Items); err != nil {
 		return err
 	}
@@ -1436,8 +1494,19 @@ func (h *Handler) replaceUserStateLocked(ctx context.Context, user string, befor
 	if store, ok := h.store.(UserStateStore); ok {
 		return store.ReplaceUserState(ctx, user, next)
 	}
-	if err := applyLegacyUserState(ctx, h.store, user, next); err != nil {
-		restoreErr := applyLegacyUserState(ctx, h.store, user, before)
+	// EraseUser is atomic. If it fails there is no partial state to undo.
+	if err := h.store.EraseUser(ctx, user); err != nil {
+		return err
+	}
+	if err := populateLegacyUserState(ctx, h.store, user, next); err != nil {
+		// After the erase, cancellation must not prevent restoring the snapshot.
+		// Retain host context values and bound recovery under the same user lock.
+		restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		restoreErr := h.store.EraseUser(restoreCtx, user)
+		if restoreErr == nil {
+			restoreErr = populateLegacyUserState(restoreCtx, h.store, user, before)
+		}
 		if restoreErr != nil {
 			return errors.Join(fmt.Errorf("replace user state: %w", err), fmt.Errorf("restore previous state: %w", restoreErr))
 		}
@@ -1460,6 +1529,9 @@ const userStateConflictAttempts = 64
 // mutate 可能因条件写冲突被调用多次, 不得在闭包外累积副作用(应先重置再写入)。
 func (h *Handler) updateUserStateLocked(ctx context.Context, user string, mutate func(before UserState) (UserState, error)) error {
 	for attempt := 1; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		before, err := h.readUserStateLocked(ctx, user)
 		if err != nil {
 			return err
@@ -1469,6 +1541,19 @@ func (h *Handler) updateUserStateLocked(ctx context.Context, user string, mutate
 			return nil
 		}
 		if err != nil {
+			return err
+		}
+		// All writers must leave a state that the next reader can open,
+		// including writes of kernel-owned records and CAS retries.
+		if err := validateStoredKV(next.KV, 0); err != nil {
+			return err
+		}
+		if len(next.Revisions) > 0 {
+			if err := validateRevisionLabels(&next.Revisions[0]); err != nil {
+				return err
+			}
+		}
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		err = h.replaceUserStateLocked(ctx, user, before, next)
@@ -1827,12 +1912,22 @@ func itemLayoutKeysForPage(kv map[string]json.RawMessage, page string) []string 
 
 /* ---------- 导出 / 导入 / 清除 (备份、迁移、模板预置、注销) ---------- */
 
+func validateRevisionLabels(rev *Revision) error {
+	if len(rev.Note) > maxRevisionNoteBytes || len(rev.By) > maxRevisionByBytes {
+		return fmt.Errorf("revision %q note/by too long", rev.ID)
+	}
+	if !utf8.ValidString(rev.Note) || !utf8.ValidString(rev.By) {
+		return fmt.Errorf("revision %q note/by contains invalid UTF-8", rev.ID)
+	}
+	return nil
+}
+
 func validateRevisionForImport(rev *Revision) error {
 	if strings.TrimSpace(rev.ID) == "" || len(rev.ID) > maxRevisionIDBytes {
 		return fmt.Errorf("invalid revision id %q", rev.ID)
 	}
-	if len(rev.Note) > maxRevisionNoteBytes || len(rev.By) > maxRevisionByBytes {
-		return fmt.Errorf("revision %q note/by too long", rev.ID)
+	if err := validateRevisionLabels(rev); err != nil {
+		return err
 	}
 	if rev.Version < 0 || rev.Version > CurrentDataVersion {
 		return fmt.Errorf("revision %q uses unsupported version %d", rev.ID, rev.Version)
@@ -1910,9 +2005,6 @@ func (h *Handler) importState(export *UserExport) (UserState, error) {
 	if h.opts.maxRevisions > 0 && len(export.Revisions) > h.opts.maxRevisions {
 		return UserState{}, fmt.Errorf("too many revisions: %d > %d", len(export.Revisions), h.opts.maxRevisions)
 	}
-	if len(export.KV) > MaxKVEntriesPerUser-2 {
-		return UserState{}, fmt.Errorf("too many exported kv entries: %d > %d", len(export.KV), MaxKVEntriesPerUser-2)
-	}
 	if err := validateStoredKV(export.KV, h.opts.limits.MaxKVKeysPerUser); err != nil {
 		return UserState{}, err
 	}
@@ -1961,8 +2053,12 @@ func (h *Handler) importState(export *UserExport) (UserState, error) {
 	if limit := h.opts.limits.MaxKVKeysPerUser; limit > 0 && regularKeys > limit {
 		return UserState{}, fmt.Errorf("kv keys quota exceeded: %d > %d", regularKeys, limit)
 	}
-	if err := setStatePages(&state, export.Pages); err != nil {
-		return UserState{}, err
+	// An empty registry needs no synthetic KV entry. At the hard
+	// limit even one unnecessary entry makes a valid export impossible to restore.
+	if len(export.Pages) > 0 {
+		if err := setStatePages(&state, export.Pages); err != nil {
+			return UserState{}, err
+		}
 	}
 	if err := setStateTemplateCatalog(&state, catalog, export.Pages); err != nil {
 		return UserState{}, err

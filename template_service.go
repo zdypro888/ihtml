@@ -192,6 +192,11 @@ func setStateTemplateCatalog(state *UserState, catalog templateCatalog, pages []
 	if err := validateTemplateCatalog(next, pages); err != nil {
 		return err
 	}
+	// Never drop a nonzero clock, even after the last template was deleted.
+	if len(next.Templates) == 0 && next.NextRevision == 0 && next.RootTemplateID == "" {
+		delete(state.KV, templatesKVKey)
+		return nil
+	}
 	sortTemplates(next.Templates)
 	var encoded bytes.Buffer
 	encoder := json.NewEncoder(&encoded)
@@ -651,7 +656,7 @@ func (h *Handler) PutTemplate(ctx context.Context, user string, input Template, 
 	if !wrote {
 		return nextTemplate, nil
 	}
-	h.publish(user, Event{Type: "templates", Op: "put", Templates: []Template{cloneTemplate(nextTemplate)}, By: by})
+	h.publish(user, Event{Type: "templates", Op: "put", Templates: []Template{nextTemplate}, By: by})
 	h.metric("writes", 1)
 	h.audit(ctx, user, "template.put", by, "", map[string]any{"template": nextTemplate.ID, "revision": nextTemplate.Revision})
 	return cloneTemplate(nextTemplate), nil
@@ -750,7 +755,7 @@ func (h *Handler) PutCurrentTemplate(ctx context.Context, user, page string, inp
 	if !wrote {
 		return cloneTemplate(saved), nil
 	}
-	events := []Event{{Type: "templates", Op: "put", Templates: []Template{cloneTemplate(saved)}, By: by}}
+	events := []Event{{Type: "templates", Op: "put", Templates: []Template{saved}, By: by}}
 	if bindingChanged && page != "" {
 		events = append(events, Event{Type: "pages"})
 	}
@@ -814,7 +819,7 @@ func (h *Handler) PublishTemplate(ctx context.Context, user, id string, expected
 	if !wrote {
 		return cloneTemplate(nextTemplate), nil
 	}
-	h.publish(user, Event{Type: "templates", Op: "publish", Templates: []Template{cloneTemplate(nextTemplate)}, By: by})
+	h.publish(user, Event{Type: "templates", Op: "publish", Templates: []Template{nextTemplate}, By: by})
 	h.metric("writes", 1)
 	h.audit(ctx, user, "template.publish", by, "", map[string]any{"template": id, "revision": nextTemplate.Revision})
 	return cloneTemplate(nextTemplate), nil
@@ -885,7 +890,7 @@ func (h *Handler) DeleteTemplateSlot(ctx context.Context, user, id, slotID strin
 	if err != nil {
 		return Template{}, err
 	}
-	h.publish(user, Event{Type: "templates", Op: "put", Templates: []Template{cloneTemplate(nextTemplate)}, By: by})
+	h.publish(user, Event{Type: "templates", Op: "put", Templates: []Template{nextTemplate}, By: by})
 	h.metric("writes", 1)
 	h.audit(ctx, user, "template.slot.delete", by, "", map[string]any{"template": id, "slot": slotID})
 	return cloneTemplate(nextTemplate), nil

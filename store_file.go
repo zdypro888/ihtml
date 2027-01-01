@@ -148,12 +148,12 @@ func (d fileUserData) MarshalJSON() ([]byte, error) {
 	kv := make(map[string][]byte, len(d.KV))
 	legacy := make(map[string]json.RawMessage, len(d.KV))
 	for key, value := range d.KV {
-		kv[key] = append([]byte(nil), value...)
+		kv[key] = value
 		// RawMessage is expected to contain JSON. Preserve invalid bytes in the
 		// v2 field instead of making the whole store unwritable; old binaries
 		// simply cannot represent such a value.
 		if json.Valid(value) {
-			legacy[key] = append(json.RawMessage(nil), value...)
+			legacy[key] = value
 		}
 	}
 	return json.Marshal(fileUserDataDisk{
@@ -174,14 +174,16 @@ func (d *fileUserData) UnmarshalJSON(raw []byte) error {
 	if disk.FormatVersion < 0 || disk.FormatVersion > fileStoreFormatVersion {
 		return fmt.Errorf("unsupported file store format version %d", disk.FormatVersion)
 	}
-	kv := make(map[string]json.RawMessage, len(disk.LegacyKV)+len(disk.KVBytes))
-	for key, value := range disk.LegacyKV {
-		kv[key] = append(json.RawMessage(nil), value...)
+	// Both maps and their bytes belong to this decode. Reuse the legacy
+	// map and overlay the authoritative bytes without copying either payload.
+	kv := disk.LegacyKV
+	if kv == nil {
+		kv = make(map[string]json.RawMessage, len(disk.KVBytes))
 	}
 	// 如果文件同时含旧新字段（例如中断的外部迁移），v2
 	// 字节值为权威值，其余旧 key 仍无损保留。
 	for key, value := range disk.KVBytes {
-		kv[key] = append(json.RawMessage(nil), value...)
+		kv[key] = value
 	}
 	d.Items = disk.Items
 	d.KV = kv
@@ -229,11 +231,9 @@ func (s *FileStore) load(user string) (*fileUserData, error) {
 		return nil, err
 	}
 	data := &fileUserData{}
-	if err := json.Unmarshal(raw, data); err != nil {
+	// The custom decoder already validates the entire file with json.Unmarshal.
+	if err := data.UnmarshalJSON(raw); err != nil {
 		return nil, fmt.Errorf("ihtml: corrupt store file for user %q: %w", user, err)
-	}
-	if data.KV == nil {
-		data.KV = map[string]json.RawMessage{}
 	}
 	return data, nil
 }
@@ -241,7 +241,7 @@ func (s *FileStore) load(user string) (*fileUserData, error) {
 func (s *FileStore) save(user string, data *fileUserData) error {
 	// fileUserData.MarshalJSON 把 KV 作为字节编码，避免 encoding/json
 	// 重排 RawMessage 或转义 HTML 字符。
-	raw, err := json.Marshal(data)
+	raw, err := data.MarshalJSON()
 	if err != nil {
 		return err
 	}
@@ -413,7 +413,8 @@ func (s *FileStore) UserState(ctx context.Context, user string) (UserState, erro
 		if err != nil {
 			return UserState{}, err
 		}
-		return cloneUserState(UserState{Items: data.Items, KV: data.KV, Revisions: data.Revisions, Version: data.Version}), nil
+		// load decodes a fresh snapshot for each call and never caches it.
+		return UserState{Items: data.Items, KV: data.KV, Revisions: data.Revisions, Version: data.Version}, nil
 	})
 }
 
@@ -424,8 +425,7 @@ func (s *FileStore) ReplaceUserState(ctx context.Context, user string, state Use
 		if err != nil {
 			return err
 		}
-		next := cloneUserState(state)
-		return s.save(user, &fileUserData{Items: next.Items, KV: next.KV, Revisions: next.Revisions, Version: data.Version + 1})
+		return s.save(user, &fileUserData{Items: state.Items, KV: state.KV, Revisions: state.Revisions, Version: data.Version + 1})
 	})
 }
 
@@ -439,8 +439,7 @@ func (s *FileStore) ReplaceUserStateVersioned(ctx context.Context, user string, 
 		if data.Version != expected {
 			return ErrVersionConflict
 		}
-		next := cloneUserState(state)
-		return s.save(user, &fileUserData{Items: next.Items, KV: next.KV, Revisions: next.Revisions, Version: expected + 1})
+		return s.save(user, &fileUserData{Items: state.Items, KV: state.KV, Revisions: state.Revisions, Version: expected + 1})
 	})
 }
 
