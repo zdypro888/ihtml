@@ -18,7 +18,6 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	"github.com/zdypro888/ihtml"
-	"github.com/zdypro888/ihtml/agent/codex"
 	einoengine "github.com/zdypro888/ihtml/agent/eino"
 	"github.com/zdypro888/ihtml/internal/nilcheck"
 	"github.com/zdypro888/ihtml/modelcap"
@@ -349,11 +348,11 @@ func (m *claudeThinkingChatModel) Stream(ctx context.Context, input []*schema.Me
 	return m.base.Stream(ctx, input, append(opts, m.thinkingOption())...)
 }
 
-// Models 实现 ihtml.ModelLister。发现顺序与 casino 一致:
+// providerModels 构造公共配置，并在启用 API 模型选择时查询网关。
 // 先查网关"已加载实例"(Ollama 风格 /ollama/api/ps → /api/ps, 目录里的模型
 // 不等于能服务的模型), 查不到再退回 OpenAI 标准 GET /models 目录;
 // claude 不提供模型发现, 返回空列表让前端手填。
-func (b *Backend) providerModels(ctx context.Context) (ihtml.ChatModels, error) {
+func (b *Backend) providerModels(ctx context.Context) ihtml.ChatModels {
 	out := ihtml.ChatModels{
 		ProtocolVersion:  ihtml.ChatProtocolVersion,
 		Provider:         b.cfg.Provider,
@@ -368,35 +367,24 @@ func (b *Backend) providerModels(ctx context.Context) (ihtml.ChatModels, error) 
 		out.AgentModes = append(out.AgentModes, AgentModeDeep)
 		out.DeepApprovalResume = "manual_tool_only"
 	}
-	if strings.TrimSpace(b.cfg.Provider) == ProviderCodex {
-		models, current, err := (codex.Engine{}).Models(ctx)
-		if err != nil {
-			out.ModelReady = false
-			out.CodexUnavailable = true
-			return out, nil
-		}
-		if out.CurrentModel == ProviderCodex && current != "" && out.ModelSelect {
-			out.CurrentModel = current
-		}
-		if out.ModelSelect {
-			out.Models = models
-		}
-		return out, nil
-	}
 	// Model discovery is an operational capability, not a prerequisite for
 	// using the server-locked model. Avoid an unnecessary credential-bearing
 	// network request when the host has not exposed model selection.
 	if !out.ModelReady || !b.cfg.AllowModelSelect || strings.TrimSpace(b.cfg.Provider) != ProviderOpenAI {
-		return out, nil
+		return out
 	}
 	// Keep the configured model, even if a partial catalog or gateway alias
 	// omits it. The first entry could be an embedding or transcription model.
+	// All gateway fallbacks share the same deadline. A slow gateway should
+	// not impose three successive eight-second waits on the picker.
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
 	var models []string
 	base, _ := url.Parse(b.cfg.BaseURL)
 	if base == nil || !strings.EqualFold(base.Hostname(), "api.openai.com") {
 		models, _ = listLoadedModels(ctx, b.cfg)
 	}
-	if len(models) == 0 {
+	if len(models) == 0 && ctx.Err() == nil {
 		models, _ = listOpenAIModels(ctx, b.cfg)
 	}
 	seen := map[string]bool{}
@@ -408,15 +396,15 @@ func (b *Backend) providerModels(ctx context.Context) (ihtml.ChatModels, error) 
 		seen[name] = true
 		out.Models = append(out.Models, name)
 	}
-	return out, nil
+	return out
 }
 
 // listLoadedModels 查询 Ollama 风格的"当前已加载模型"端点。
 // 端点挂在网关根路径(去掉 /v1), 404 时降级尝试 /api/ps。
 func listLoadedModels(ctx context.Context, cfg Config) ([]string, error) {
 	models, err := fetchLoadedModels(ctx, cfg, "/ollama/api/ps")
-	if err == nil {
-		return models, nil
+	if err == nil || ctx.Err() != nil {
+		return models, err
 	}
 	return fetchLoadedModels(ctx, cfg, "/api/ps")
 }

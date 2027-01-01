@@ -4,12 +4,13 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/cloudwego/eino/schema"
-	"github.com/zdypro888/ihtml/agent"
 
 	"github.com/zdypro888/ihtml"
+	"github.com/zdypro888/ihtml/agent"
 	"github.com/zdypro888/ihtml/agent/codex"
 )
 
@@ -79,21 +80,39 @@ func dualCatalog(out ihtml.ChatModels, models []string, discoveryErr error) ihtm
 func (b *Backend) ChatModelSelectionEnabled() bool { return b.cfg.AllowModelSelect }
 
 func (b *Backend) Models(ctx context.Context) (ihtml.ChatModels, error) {
-	out, err := b.providerModels(ctx)
-	if err != nil {
-		return out, err
+	return b.discoverModels(ctx, (codex.Engine{}).Discover), nil
+}
+
+// The local daemon and the API gateway are independent. Do not send the
+// gateway configuration to Codex or wait for the gateway to start the CLI.
+func (b *Backend) discoverModels(ctx context.Context, discover func(context.Context, bool) (codex.Catalog, error)) ihtml.ChatModels {
+	var catalog codex.Catalog
+	var discoveryErr error
+	var wg sync.WaitGroup
+	if b.cfg.EnableCodex || b.cfg.Provider == ProviderCodex {
+		wg.Go(func() { catalog, discoveryErr = discover(ctx, b.cfg.ShowCodexQuota && b.cfg.AllowModelSelect) })
 	}
+	out := b.providerModels(ctx)
+	wg.Wait()
 	if b.cfg.EnableCodex {
-		models, _, discoveryErr := (codex.Engine{}).Models(ctx)
-		out = dualCatalog(out, models, discoveryErr)
+		out = dualCatalog(out, catalog.Models, discoveryErr)
+	} else if b.cfg.Provider == ProviderCodex {
+		if discoveryErr != nil {
+			out.ModelReady = false
+			out.CodexUnavailable = true
+		} else if out.ModelSelect {
+			if out.CurrentModel == ProviderCodex && catalog.Default != "" {
+				out.CurrentModel = catalog.Default
+			}
+			out.Models = catalog.Models
+		}
 	}
 	if b.cfg.ShowCodexQuota && out.ModelSelect && !out.CodexUnavailable {
-		windows, _ := (codex.Engine{}).RateLimits(ctx)
-		for _, w := range windows {
+		for _, w := range catalog.Quota {
 			out.CodexQuota = append(out.CodexQuota, ihtml.ChatQuotaWindow{UsedPercent: w.UsedPercent, Minutes: w.WindowDurationMins, ResetsAt: w.ResetsAt})
 		}
 	}
-	return out, nil
+	return out
 }
 
 // Fast uses one App Server turn, with the same semantic handlers as API mode.

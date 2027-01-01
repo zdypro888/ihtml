@@ -50,24 +50,38 @@ func (e Engine) Check(ctx context.Context) error {
 	return err
 }
 
+// Catalog contains visible models and, when requested and available, quota
+// windows. The daemon account and billing details never leave this package.
+type Catalog struct {
+	Models  []string
+	Default string
+	Quota   []Window
+}
+
 // Models returns the signed-in account's visible model identifiers and default.
 // Never expose the daemon account object or identity to browsers.
 func (e Engine) Models(ctx context.Context) ([]string, string, error) {
+	catalog, err := e.Discover(ctx, false)
+	return catalog.Models, catalog.Default, err
+}
+
+// Discover reuses one authenticated connection for the catalog and optional
+// quota lookup. Unavailable quota never makes a valid model list unusable.
+func (e Engine) Discover(ctx context.Context, includeQuota bool) (Catalog, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	c, err := e.connect(ctx)
 	if err != nil {
-		return nil, "", err
+		return Catalog{}, err
 	}
 	defer c.Close()
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	defer stop()
 	if err = initialize(c); err != nil {
-		return nil, "", err
+		return Catalog{}, err
 	}
 	params := object{"includeHidden": false, "limit": 100}
-	var models []string
-	var current string
+	var out Catalog
 	seen := map[string]bool{}
 	for page := 0; page < 10; page++ {
 		var list struct {
@@ -78,23 +92,29 @@ func (e Engine) Models(ctx context.Context) ([]string, string, error) {
 			NextCursor string
 		}
 		if err = call(c, 3+page, "model/list", params, &list); err != nil {
-			return nil, "", err
+			return Catalog{}, err
 		}
 		for _, m := range list.Data {
 			if !m.Hidden && m.Model != "" && !seen[m.Model] {
-				models = append(models, m.Model)
+				out.Models = append(out.Models, m.Model)
 				seen[m.Model] = true
 				if m.IsDefault {
-					current = m.Model
+					out.Default = m.Model
 				}
 			}
 		}
 		if list.NextCursor == "" {
-			return models, current, nil
+			if includeQuota {
+				deadline := time.Now().Add(4 * time.Second)
+				_ = c.SetReadDeadline(deadline)
+				_ = c.SetWriteDeadline(deadline)
+				out.Quota, _ = readQuota(c, 4+page)
+			}
+			return out, nil
 		}
 		params["cursor"] = list.NextCursor
 	}
-	return nil, "", errors.New("codex: model catalog exceeds limit")
+	return Catalog{}, errors.New("codex: model catalog exceeds limit")
 }
 
 // Window exposes only usage for the signed-in Codex bucket. Times are Unix seconds.
@@ -119,11 +139,15 @@ func (e Engine) RateLimits(ctx context.Context) ([]Window, error) {
 	if err = initialize(c); err != nil {
 		return nil, err
 	}
+	return readQuota(c, 3)
+}
+
+func readQuota(c *websocket.Conn, id int) ([]Window, error) {
 	var reply struct {
 		RateLimits          rateLimits
 		RateLimitsByLimitID map[string]rateLimits
 	}
-	if err = call(c, 3, "account/rateLimits/read", object{}, &reply); err != nil {
+	if err := call(c, id, "account/rateLimits/read", object{}, &reply); err != nil {
 		return nil, err
 	}
 	limits := reply.RateLimits
