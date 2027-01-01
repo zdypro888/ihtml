@@ -126,7 +126,10 @@ func runLiveWorkflow(t *testing.T, cfg Config) {
 			return `{"verified":true,"count":10}`, nil
 		}},
 	}
-	req := &ai.TurnRequest{Mode: ai.TurnModeDeep, SessionID: digest, InvocationScope: digest, SessionCapability: "fixture-capability", RequireApproval: true, System: "You are validating a synthetic local workflow. Complete the user's ordered tool sequence using exact tool facts. Use tool_search to discover deferred tools. Never invent a fingerprint or claim an unexecuted action succeeded. This fixture has no real Apple account, cloud file, or remote business action.", UserText: "Lookup the ten candidates, inspect the plan, record the fixture receipt using its exact fingerprint, and verify the recorded receipt. Perform the stages in that order; record the receipt exactly once. Read-only probes may be repeated if needed to recover context. Then briefly report the verified count.", Tools: tools, MaxIterations: 64, MaxOutputTokens: 8192}
+	req := &ai.TurnRequest{Mode: ai.TurnModeDeep, SessionID: digest, InvocationScope: digest, SessionCapability: "fixture-capability", RequireApproval: true, System: "You are validating a synthetic local workflow. Complete the user's ordered tool sequence using exact tool facts. Use tool_search to discover deferred tools. Never invent a fingerprint or claim an unexecuted action succeeded. This fixture has no real Apple account, cloud file, or remote business action.", UserText: "Lookup the ten candidates, inspect the plan, record the fixture receipt using its exact fingerprint, and verify the recorded receipt. Perform the stages in that order; record the receipt exactly once. Read-only probes may be repeated if needed to recover context. Then briefly report the verified count.", Tools: tools, MaxIterations: 64}
+	if cfg.Provider != ProviderCodex {
+		req.MaxOutputTokens = 8192
+	}
 	req.OnEvent = func(step ai.Step) {
 		if step.Kind == ai.StepStatus || step.Kind == ai.StepToolCall {
 			t.Logf("model=%s event=%s tool=%s", model, step.Kind, step.ToolName)

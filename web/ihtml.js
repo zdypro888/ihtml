@@ -2543,6 +2543,11 @@
         }, 20);
       },
 
+      codexUnavailable() {
+        const info = this.modelInfo;
+        return info?.codex_unavailable === true &&
+          (info.provider === 'codex' || (info.provider === 'codex+api' && !this.model.startsWith('api:')));
+      },
       setAvailabilityNote(show, preview = false) {
         if (!this.log) return;
         if (!show) {
@@ -2550,7 +2555,7 @@
           this.availabilityNote = null;
           return;
         }
-        const message = T(preview ? 'ai_preview' : 'ai_unavailable');
+        const message = T(preview ? 'ai_preview' : this.codexUnavailable() ? 'codex_unavailable' : 'ai_unavailable');
         if (!this.availabilityNote || !this.availabilityNote.isConnected) {
           this.availabilityNote = el('div', 'ihtml-sysnote ihtml-ai-unavailable', message);
           this.log.appendChild(this.availabilityNote);
@@ -2681,9 +2686,15 @@
           if (info.model_select) {
             try { saved = localStorage.getItem(storageKey(info.provider === 'codex+api' ? 'dual-model' : 'model')) || ''; } catch { /* 忽略 */ }
           }
+          // A paid choice is valid only in this conversation. Ignore legacy API preferences.
+          if (info.provider === 'codex+api') {
+            if (!saved.startsWith('codex:')) saved = '';
+            if (force && this.model.startsWith('api:')) saved = this.model;
+          }
           // Discovery is advisory. Never turn a directory entry into a user
           // choice, even if the configured model is missing from that list.
-          const preferred = saved && (!models.length || models.includes(saved))
+          const preferred = saved && (!models.length || models.includes(saved) ||
+            (force && info.provider === 'codex+api' && saved.startsWith('api:')))
             ? saved
             : (info.current_model || '');
           modelInput.value = preferred || '';
@@ -2692,7 +2703,7 @@
           try { savedMode = localStorage.getItem(storageKey('agent_mode')) || ''; } catch { /* 忽略 */ }
           this.setAgentMode(chatAgentCore.selectMode(this.agentModes, savedMode || this.agentMode), true);
           const previewOnly = info.preview_only === true;
-          this.setAvailabilityNote(previewOnly || info.model_ready === false, previewOnly);
+          this.setAvailabilityNote(previewOnly || info.model_ready === false || this.codexUnavailable(), previewOnly);
           this.syncChatControls();
           return info;
         })();
@@ -2728,7 +2739,12 @@
           quota.title = quota.hidden ? '' : windows.filter(w => w.resets_at).map(w =>
             new Date(w.resets_at * 1000).toLocaleString()).join(' / ');
         }
-        try { localStorage.setItem(storageKey(this.modelInfo?.provider === 'codex+api' ? 'dual-model' : 'model'), this.model); } catch { /* 忽略 */ }
+        const dual = this.modelInfo?.provider === 'codex+api';
+        if (dual && this.modelInfo.codex_unavailable) {
+          this.setAvailabilityNote(this.codexUnavailable() || this.modelInfo.model_ready === false || this.modelInfo.preview_only, this.modelInfo.preview_only);
+        }
+        if (dual && !this.model.startsWith('codex:')) return;
+        try { localStorage.setItem(storageKey(dual ? 'dual-model' : 'model'), this.model); } catch { /* 忽略 */ }
       },
 
       setFollowing(value) {
@@ -2931,7 +2947,11 @@
         this.setActive(false);
         this.notice(T('session_reset'));
         this.renderStarters();
-        if (this.modelInfo && (this.modelInfo.preview_only === true || this.modelInfo.model_ready === false)) {
+        if (this.modelInfo?.provider === 'codex+api' && !this.model.startsWith('codex:')) {
+          this.dom.modelInput.value = 'codex:default';
+          this.saveModel('codex:default');
+        }
+        if (this.modelInfo && (this.modelInfo.preview_only === true || this.modelInfo.model_ready === false || this.codexUnavailable())) {
           this.setAvailabilityNote(true, this.modelInfo.preview_only === true);
         }
         if (typeof opts.onNewChat === 'function') { try { opts.onNewChat(); } catch { /* display-only host hook */ } }
@@ -3265,6 +3285,10 @@
           if (this.modelInfo?.model_select) this.saveModel(this.dom.modelInput.value.trim());
           if (this.modelInfo?.model_select && !this.model) {
             ui.toast(T('model_needed'), 'warn');
+            return false;
+          }
+          if (this.codexUnavailable()) {
+            ui.toast(T('codex_unavailable'), 'warn');
             return false;
           }
           // A connection is shared with background updates. Cancelling this
@@ -5273,7 +5297,7 @@
 
     /* ---------- 实例 API ---------- */
     const api = {
-      version: '0.8.0',
+      version: '0.8.1',
       root: rootEl,
       params: pageParams,
       user: '',
@@ -5599,7 +5623,7 @@
   }
   const compatibilityReservedKeys = new Set(['version', 'mounted', 'instances', 'mount', 'mountChat', 'createView', 'workspaceReady', 'chatAttachments', 'observeNotifications', '__primary']);
   const globalAPI = {
-    version: '0.8.0',
+    version: '0.8.1',
     mounted: false,
     get workspaceReady() { return typeof lib.createWorkspace === 'function'; },
     __primary: null,

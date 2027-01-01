@@ -272,6 +272,7 @@ type Backend struct {
 
 // New 创建对话后端。
 func New(cfg Config) *Backend {
+	cfg.Provider = strings.TrimSpace(cfg.Provider)
 	if strings.TrimSpace(cfg.Provider) == ProviderCodex && strings.TrimSpace(cfg.Model) == "" {
 		cfg.Model = ProviderCodex
 	}

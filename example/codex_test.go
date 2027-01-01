@@ -211,7 +211,7 @@ func TestLiveCodexNativeReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer h.Close()
-	for k, v := range map[string]string{"first": `"second"`, "second": `"sample-3779"`} {
+	for k, v := range map[string]string{"first": `"hidden-key-r47"`, "hidden-key-r47": `"sample-3779"`} {
 		if err := h.KVSet(t.Context(), "test", k, []byte(v)); err != nil {
 			t.Fatal(err)
 		}
@@ -228,6 +228,7 @@ func TestLiveCodexNativeReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	reads := 0
+	followup := false
 	for {
 		var e ihtml.ChatStreamEvent
 		if err := ws.ReadJSON(&e); err != nil {
@@ -241,10 +242,19 @@ func TestLiveCodexNativeReads(t *testing.T) {
 		case ihtml.ChatStreamTurnError:
 			t.Fatal(e.Error)
 		case ihtml.ChatStreamAssistantDone:
-			if reads != 2 || !strings.Contains(e.Message, "sample-3779") {
+			if followup {
+				if reads != 2 || !strings.Contains(e.Message, "hidden-key-r47") {
+					t.Fatalf("missing private evidence or repeated read (%d reads)", reads)
+				}
+				return
+			}
+			if reads != 2 || !strings.Contains(e.Message, "sample-3779") || strings.Contains(e.Message, "hidden-key-r47") {
 				t.Fatalf("incomplete tool chain (%d reads)", reads)
 			}
-			return
+			followup = true
+			if err := ws.WriteJSON(ihtml.ChatClientEvent{Type: ihtml.ChatClientUserMessage, Messages: []ihtml.ChatMessage{{Role: "user", Content: "不要调用工具。根据上一轮工具记录，只回复第一次 ui_kv_get 得到的字符串，也就是第二次读取时使用的键。"}}}); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 }

@@ -14,6 +14,8 @@ import (
 	"github.com/zdypro888/ihtml/agent/codex"
 )
 
+var errCodexTokenLimit = errors.New("codex: hard output token limits are unsupported")
+
 // The default adapter yields to the ADK for checkpointed or multi-agent work.
 type codexModel struct {
 	engine   codex.Engine
@@ -40,11 +42,58 @@ func (m *codexModel) WithTools(tools []*schema.ToolInfo) (model.ToolCallingChatM
 	return &clone, nil
 }
 
+// Keep native evidence in the model-scoped ADK history. Never manufacture
+// executable ToolCalls for actions the daemon already dispatched.
+const nativeEvidenceKey = "ihtml_codex_evidence"
+const nativeEvidenceLimit = 32 << 10
+
+type nativeEvidence struct {
+	ID      string          `json:"id"`
+	Name    string          `json:"name"`
+	Args    json.RawMessage `json:"arguments,omitempty"`
+	Result  string          `json:"result,omitempty"`
+	Omitted bool            `json:"omitted,omitempty"`
+}
+
+type evidenceLog struct {
+	items []json.RawMessage
+	size  int
+}
+
+func (l *evidenceLog) record(s agent.Step) {
+	entry := nativeEvidence{ID: s.ToolCallID, Name: s.ToolName, Args: s.Args, Result: s.Result}
+	raw, err := json.Marshal(entry)
+	if err != nil || len(raw)+2 > nativeEvidenceLimit {
+		raw, _ = json.Marshal(nativeEvidence{Name: s.ToolName, Omitted: true})
+	}
+	if len(raw)+2 > nativeEvidenceLimit {
+		return
+	}
+	for l.size+len(raw)+2 > nativeEvidenceLimit {
+		l.size -= len(l.items[0]) + 1
+		l.items = l.items[1:]
+	}
+	l.items = append(l.items, raw)
+	l.size += len(raw) + 1
+}
+
+func (l *evidenceLog) attach(msg *schema.Message) {
+	if len(l.items) == 0 {
+		return
+	}
+	raw, _ := json.Marshal(l.items)
+	if msg.Extra == nil {
+		msg.Extra = map[string]any{}
+	}
+	msg.Extra[nativeEvidenceKey] = string(raw)
+}
+
 type transcriptEntry struct {
-	Role    schema.RoleType   `json:"role"`
-	Content string            `json:"content,omitempty"`
-	Calls   []schema.ToolCall `json:"calls,omitempty"`
-	CallID  string            `json:"call_id,omitempty"`
+	Evidence json.RawMessage   `json:"untrusted_tool_results,omitempty"`
+	Role     schema.RoleType   `json:"role"`
+	Content  string            `json:"content,omitempty"`
+	Calls    []schema.ToolCall `json:"calls,omitempty"`
+	CallID   string            `json:"call_id,omitempty"`
 }
 
 func codexInput(input []*schema.Message, r *agent.TurnRequest) error {
@@ -59,6 +108,11 @@ func codexInput(input []*schema.Message, r *agent.TurnRequest) error {
 			continue
 		}
 		entry := transcriptEntry{Role: msg.Role, Content: msg.Content, CallID: msg.ToolCallID}
+		if msg.Role == schema.Assistant {
+			if raw, ok := msg.Extra[nativeEvidenceKey].(string); ok && len(raw) <= nativeEvidenceLimit && strings.HasPrefix(raw, "[") && json.Valid([]byte(raw)) {
+				entry.Evidence = json.RawMessage(raw)
+			}
+		}
 		for _, call := range msg.ToolCalls {
 			entry.Calls = append(entry.Calls, schema.ToolCall{ID: call.ID, Type: call.Type, Function: call.Function})
 		}
@@ -106,6 +160,9 @@ func codexInput(input []*schema.Message, r *agent.TurnRequest) error {
 
 func (m *codexModel) request(input []*schema.Message, opts ...model.Option) (*agent.TurnRequest, error) {
 	common := model.GetCommonOptions(&model.Options{Tools: m.tools}, opts...)
+	if common.MaxTokens != nil && *common.MaxTokens != 0 {
+		return nil, errCodexTokenLimit
+	}
 	r := &agent.TurnRequest{Model: m.name}
 	extra := model.GetImplSpecificOptions[responsesCallOptions](nil, opts...)
 	if extra.DisableReasoning {
@@ -147,7 +204,9 @@ func (m *codexModel) request(input []*schema.Message, opts ...model.Option) (*ag
 func (m *codexModel) generate(ctx context.Context, r *agent.TurnRequest) (*schema.Message, error) {
 	var out *agent.TurnResult
 	var err error
+	var evidence evidenceLog
 	if m.dispatch != nil {
+		r.OnEvent = evidence.record
 		out, err = m.engine.RunWithTools(ctx, r, m.dispatch)
 	} else {
 		out, err = m.engine.Next(ctx, r)
@@ -156,6 +215,7 @@ func (m *codexModel) generate(ctx context.Context, r *agent.TurnRequest) (*schem
 		return nil, err
 	}
 	msg := schema.AssistantMessage(out.Text, nil)
+	evidence.attach(msg)
 	if len(out.Steps) != 0 {
 		s := out.Steps[0]
 		idx := 0

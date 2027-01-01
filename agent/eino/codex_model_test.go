@@ -37,3 +37,49 @@ func TestCodexModelInput(t *testing.T) {
 		t.Fatal("accepted remote image")
 	}
 }
+
+func TestCodexRejectsHardLimitBeforeInference(t *testing.T) {
+	cfg := Config{Provider: " codex ", Model: "codex"}
+	engine, err := New(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = engine.RunTurn(t.Context(), &agent.TurnRequest{UserText: "hello", MaxOutputTokens: 7}); err != errCodexTokenLimit {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	m, err := NewChatModel(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := []*schema.Message{schema.UserMessage("hi")}
+	if _, err = m.Generate(t.Context(), input, model.WithMaxTokens(7)); err != errCodexTokenLimit {
+		t.Fatalf("Generate: %v", err)
+	}
+	if _, err = m.Stream(t.Context(), input, model.WithMaxTokens(7)); err != errCodexTokenLimit {
+		t.Fatalf("Stream: %v", err)
+	}
+}
+
+func TestCodexNativeEvidence(t *testing.T) {
+	var log evidenceLog
+	for i := 0; i < 64; i++ {
+		log.record(agent.Step{ToolName: "old", Result: strings.Repeat("x", 1024)})
+	}
+	log.record(agent.Step{ToolName: "large", Result: strings.Repeat("y", nativeEvidenceLimit)})
+	log.record(agent.Step{ToolName: "lookup", ToolCallID: "id", Args: []byte(`{"key":"k"}`), Result: "marker88"})
+	msg := schema.AssistantMessage("done", nil)
+	log.attach(msg)
+	if len(msg.Extra[nativeEvidenceKey].(string)) > nativeEvidenceLimit || msg.Content != "done" || len(msg.ToolCalls) > 0 {
+		t.Fatal("invalid evidence projection")
+	}
+	m := codexModel{name: "codex"}
+	req, err := m.request([]*schema.Message{msg, schema.UserMessage("follow up")})
+	if err != nil || !strings.Contains(req.UserText, "marker88") || !strings.Contains(req.UserText, `"omitted":true`) || strings.Contains(req.System, "marker88") || strings.Contains(req.UserText, "yyyy") {
+		t.Fatal("lost or exposed evidence", err)
+	}
+	msg.Role = schema.User
+	req, err = m.request([]*schema.Message{msg, schema.UserMessage("another")})
+	if err != nil || strings.Contains(req.UserText, "marker88") {
+		t.Fatal("user supplied evidence accepted")
+	}
+}

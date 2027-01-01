@@ -372,6 +372,7 @@ func (b *Backend) providerModels(ctx context.Context) (ihtml.ChatModels, error) 
 		models, current, err := (codex.Engine{}).Models(ctx)
 		if err != nil {
 			out.ModelReady = false
+			out.CodexUnavailable = true
 			return out, nil
 		}
 		if out.CurrentModel == ProviderCodex && current != "" && out.ModelSelect {

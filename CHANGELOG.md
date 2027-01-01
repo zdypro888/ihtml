@@ -4,6 +4,17 @@ The Go module and web runtime share the same release version.
 
 ## Unreleased
 
+## 0.8.1 — 2027-01-01
+
+- Keep paid API selection within the current dual-mode conversation. Report
+  Codex discovery failures while preserving explicit API selection.
+- Normalize provider names and pass the selected provider to runtime configuration
+  callbacks so they can distinguish models with identical names.
+- Preserve up to 32 KiB of recent native Fast tool evidence per turn in
+  model-scoped history without asking the host to execute those calls again.
+- Codex now rejects unsupported nonzero output token limits before inference.
+  See the [upgrade guidance](docs/codex.md) for alternative local budgets.
+
 ## 0.8.0 — 2027-01-01
 
 - Add local Codex App Server support with ChatGPT sign-in. Existing API

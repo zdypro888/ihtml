@@ -27,6 +27,8 @@ type RuntimeConfigProvider interface {
 // RuntimeConfigProvider. User is the authenticated host identity; SessionID is
 // an opaque, hashed identifier and does not contain User or the browser csid.
 type RuntimeConfigRequest struct {
+	// Provider is the effective backend after model selection, without credentials.
+	Provider     string
 	User         string
 	SessionID    string
 	AgentMode    string
@@ -127,7 +129,8 @@ func runtimeConfigRequest(cfg Config, user, sessionID, mode string, toolsEnabled
 		temperatureCopy = &temperature
 	}
 	return RuntimeConfigRequest{
-		User: user, SessionID: sessionID, AgentMode: mode, ToolsEnabled: toolsEnabled,
+		Provider: strings.TrimSpace(cfg.Provider),
+		User:     user, SessionID: sessionID, AgentMode: mode, ToolsEnabled: toolsEnabled,
 		Model: cfg.Model, Thinking: cfg.Thinking,
 		ThinkingBudgetTokens: cfg.ThinkingBudgetTokens,
 		MaxTokens:            cfg.MaxTokens, Temperature: temperatureCopy,

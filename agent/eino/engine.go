@@ -60,6 +60,7 @@ func WithRuntimeStore(store RuntimeStore) Option {
 
 // New 按配置创建模型。
 func New(ctx context.Context, cfg Config, opts ...Option) (*Engine, error) {
+	cfg.Provider = strings.TrimSpace(cfg.Provider)
 	if err := validateConfig(cfg); err != nil {
 		return nil, err
 	}
@@ -171,6 +172,9 @@ func (e *Engine) SupportsNativeApproval() bool { return e != nil && e.runtime !=
 func (e *Engine) RunTurn(ctx context.Context, req *ai.TurnRequest) (turnResult *ai.TurnResult, turnErr error) {
 	if req == nil {
 		return nil, errors.New("turn request is nil")
+	}
+	if e.cfg.Provider == ProviderCodex && req.MaxOutputTokens != 0 {
+		return nil, errCodexTokenLimit
 	}
 	ctx, turnSpan := ai.RuntimeSpan(ctx, "agent.turn", attribute.String("session.id", req.SessionID))
 	defer turnSpan.End()
@@ -666,7 +670,7 @@ func (e *Engine) newDeepAgent(
 		if e.cfg.Provider == ProviderOpenAI && !e.cfg.usesResponses(req.Model) {
 			// Chat Completions 的推理预算使用 max_completion_tokens，不能同时发送 max_tokens。
 			summaryOptions = append(summaryOptions, einomodel.WithMaxTokens(0), openai.WithMaxCompletionTokens(min(4096, e.outputTokenLimit())))
-		} else {
+		} else if e.cfg.Provider != ProviderCodex {
 			summaryOptions = append(summaryOptions, einomodel.WithMaxTokens(min(4096, e.outputTokenLimit())))
 		}
 		if e.cfg.usesResponses(req.Model) {

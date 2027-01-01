@@ -3432,3 +3432,41 @@ test('dual model picker labels API billing and hides subscription quota when swi
   assert.equal(await badge.textContent(),'API');
   assert.equal(await quota.isVisible(),false);
 });
+
+test('dual mode ignores saved API billing and keeps API selectable when Codex is offline', async t => {
+  const page = await fixture(t, undefined, {}, true);
+  await page.evaluate(async () => {
+    const original = window.fetch;
+    window.offline = true;
+    window.fetch = async (url, options) => {
+      if (!new URL(url).pathname.endsWith('/api/chat/models')) return original(url, options);
+      return {ok:true,status:200,text:async()=>JSON.stringify({
+        model_ready:true,model_select:true,provider:'codex+api',current_model:'codex:default',
+        models:['codex:default','api:local'],codex_unavailable:window.offline
+      })};
+    };
+    window.a = ihtml.mountChat('#a', {locale:'en'});
+    await a.ready();
+  });
+  const input = page.locator('#a input.model');
+  const note = page.locator('#a .ihtml-ai-unavailable');
+  await note.waitFor({state:'visible'});
+  assert.match(await note.textContent(), /Codex is unavailable/);
+  assert.equal(await page.evaluate(()=>a.chat.send('offline check')),false);
+  await input.fill('api:local');
+  assert.equal(await note.isVisible(),false);
+  await page.evaluate(()=>a.chat.clear());
+  assert.equal(await input.inputValue(),'codex:default');
+  await page.evaluate(async()=>{
+    const key = Object.keys(localStorage).find(k=>k.startsWith('ihtml.dual-model.'));
+    if (!key) throw new Error('missing preference key');
+    localStorage.setItem(key,'api:local');
+    a.destroy();
+    window.offline = false;
+    window.a = ihtml.mountChat('#a', {locale:'en'});
+    await a.ready();
+  });
+  await input.waitFor({state:'visible'});
+  assert.equal(await input.inputValue(),'codex:default');
+  assert.equal(await note.isVisible(),false);
+});

@@ -75,6 +75,7 @@ type RuntimeStore interface {
 // NewChatModel exposes the same Responses/Chat/Claude transport to hosts that
 // already own an Eino agent. It does not create another agent or session store.
 func NewChatModel(ctx context.Context, cfg Config) (einomodel.ToolCallingChatModel, error) {
+	cfg.Provider = strings.TrimSpace(cfg.Provider)
 	if err := validateConfig(cfg); err != nil {
 		return nil, err
 	}

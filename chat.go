@@ -436,8 +436,9 @@ type ChatModels struct {
 	RequestTimeoutMS int64 `json:"request_timeout_ms"`
 	// ModelSelect 为 true 时前端展示模型选择器(默认隐藏——
 	// 模型是运维概念, 不该暴露给终端用户)。
-	ModelSelect bool              `json:"model_select,omitempty"`
-	CodexQuota  []ChatQuotaWindow `json:"codex_quota,omitempty"`
+	ModelSelect      bool              `json:"model_select,omitempty"`
+	CodexUnavailable bool              `json:"codex_unavailable,omitempty"`
+	CodexQuota       []ChatQuotaWindow `json:"codex_quota,omitempty"`
 }
 
 // APISpec 描述宿主提供的一个业务 API, 用于告知 AI "有哪些接口可用"。
@@ -1206,6 +1207,7 @@ func (h *Handler) handleChatModels(w http.ResponseWriter, r *http.Request, user 
 		// ModelSelect=false 时模型是纯服务端运维配置。隐藏工具栏
 		// 不等于隐藏 API，因此响应本身也不得泄露名称/目录。
 		if !out.ModelSelect {
+			out.CodexUnavailable = false
 			out.CodexQuota = nil
 			out.Provider = ""
 			out.CurrentModel = ""

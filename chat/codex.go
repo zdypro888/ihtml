@@ -45,7 +45,11 @@ func selectDualModel(cfg Config, requested string) (Config, error) {
 	return cfg, nil
 }
 
-func dualCatalog(out ihtml.ChatModels, models []string) ihtml.ChatModels {
+func dualCatalog(out ihtml.ChatModels, models []string, discoveryErr error) ihtml.ChatModels {
+	out.CodexUnavailable = discoveryErr != nil
+	if out.CodexUnavailable {
+		models = nil
+	}
 	apiDefault := out.CurrentModel
 	apiModels := out.Models
 	out.Provider = "codex+api"
@@ -80,10 +84,10 @@ func (b *Backend) Models(ctx context.Context) (ihtml.ChatModels, error) {
 		return out, err
 	}
 	if b.cfg.EnableCodex {
-		models, _, _ := (codex.Engine{}).Models(ctx)
-		out = dualCatalog(out, models)
+		models, _, discoveryErr := (codex.Engine{}).Models(ctx)
+		out = dualCatalog(out, models, discoveryErr)
 	}
-	if b.cfg.ShowCodexQuota && out.ModelSelect {
+	if b.cfg.ShowCodexQuota && out.ModelSelect && !out.CodexUnavailable {
 		windows, _ := (codex.Engine{}).RateLimits(ctx)
 		for _, w := range windows {
 			out.CodexQuota = append(out.CodexQuota, ihtml.ChatQuotaWindow{UsedPercent: w.UsedPercent, Minutes: w.WindowDurationMins, ResetsAt: w.ResetsAt})
