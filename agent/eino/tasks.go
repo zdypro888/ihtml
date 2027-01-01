@@ -148,7 +148,7 @@ func taskTools(req *ai.TurnRequest) ([]ai.Tool, error) {
 				reportReadTaskProgress(req, page.Tasks, "本页")
 				return taskJSON(page)
 			}
-			rows, err := req.Tasks.Read(scope, in.IDs, allowed)
+			rows, err := req.Tasks.ReadTasks(ctx, scope, in.IDs, allowed)
 			if err != nil {
 				return "", err
 			}
@@ -170,7 +170,7 @@ func taskTools(req *ai.TurnRequest) ([]ai.Tool, error) {
 			}
 			return taskJSON(page)
 		}},
-		{Name: "task_wait", ResultKind: ai.ToolResultTaskList, Title: "等待后台任务结果", Effect: ai.ToolEffectRead, Description: "通过完成通道等待指定后台调用，all=false 等任意一个、true 等全部。timeout_ms 为0至30000，只结束本次等待，不取消任务；超时返回当前真实状态。由你决定等待时机及是否继续等待。", InputSchema: taskSchema(map[string]any{"ids": handles, "all": map[string]any{"type": "boolean"}, "timeout_ms": map[string]any{"type": "integer", "minimum": 0, "maximum": 30000}}, "ids", "timeout_ms"), Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
+		{Name: "task_wait", ResultKind: ai.ToolResultTaskList, Title: "等待后台任务结果", Effect: ai.ToolEffectRead, Description: "通过完成通道等待指定后台调用，all=false 等任意一个、true 等全部。timeout_ms 为0至30000，只结束本次等待，不取消任务；到期返回最近一次完整状态，首次查询未完成则报告超时。由你决定等待时机及是否继续等待。", InputSchema: taskSchema(map[string]any{"ids": handles, "all": map[string]any{"type": "boolean"}, "timeout_ms": map[string]any{"type": "integer", "minimum": 0, "maximum": 30000}}, "ids", "timeout_ms"), Handler: func(ctx context.Context, raw json.RawMessage) (string, error) {
 			var in struct {
 				IDs     []string `json:"ids"`
 				All     bool     `json:"all"`

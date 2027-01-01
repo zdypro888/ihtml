@@ -289,8 +289,11 @@ func taskHash(v any) string {
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }
+
+const taskStoreTimeout = 5 * time.Second
+
 func (r *TaskRuntime) operation() (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.Background(), 5*time.Second)
+	return context.WithTimeout(context.Background(), taskStoreTimeout)
 }
 
 // Store 返回宿主绑定的账本，供受控维护与恢复使用。
@@ -827,10 +830,19 @@ func taskTerminal(state string) bool {
 
 // Read 从持久账本读取，调用方 scope 和当前工具权限必须同时匹配。
 func (r *TaskRuntime) Read(scope string, ids []string, allowed map[string]bool) ([]TaskInfo, error) {
+	return r.ReadTasks(context.Background(), scope, ids, allowed)
+}
+
+// ReadTasks 将调用方的取消信号和期限传递给账本、结果与等待记录的查询。
+// 与 Read 使用相同的权限和单次存储超时，结束读取不会取消原任务。
+func (r *TaskRuntime) ReadTasks(ctx context.Context, scope string, ids []string, allowed map[string]bool) ([]TaskInfo, error) {
 	if scope == "" || r.cfg.Scope != "" && r.cfg.Scope != scope {
 		return nil, ErrTaskNotFound
 	}
-	op, stop := r.operation()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	op, stop := context.WithTimeout(ctx, taskStoreTimeout)
 	defer stop()
 	out := []TaskInfo{}
 	if len(ids) == 0 {
@@ -891,23 +903,49 @@ func (r *TaskRuntime) Read(scope string, ids []string, allowed map[string]bool) 
 	return out, nil
 }
 
-// Wait 通过本地事件与跨实例查询唤醒；等待超时不取消原调用。
+// Wait 通过本地事件与跨实例查询唤醒。零时长只读一次；正时长包含存储查询。
+// 到期时返回最近一次完整快照，首次读取未完成则返回期限错误。等待不取消原调用。
 func (r *TaskRuntime) Wait(ctx context.Context, scope string, ids []string, allowed map[string]bool, timeout time.Duration, all bool) ([]TaskInfo, error) {
 	if len(ids) == 0 || timeout < 0 || timeout > 30*time.Second {
 		return nil, errors.New("agent: invalid task wait")
 	}
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
+	if timeout == 0 {
+		return r.ReadTasks(ctx, scope, ids, allowed)
+	}
+	wait, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	stop := context.AfterFunc(r.ctx, cancel)
+	defer stop()
+	rows, err := r.waitTasks(wait, scope, ids, allowed, all)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		if r.ctx.Err() != nil {
+			return nil, r.ctx.Err()
+		}
+		// Never start another storage call after expiry. A failed first
+		// read or an independent storage error is not a reliable snapshot.
+		if len(rows) == 0 || wait.Err() != context.DeadlineExceeded || !errors.Is(err, context.DeadlineExceeded) {
+			return nil, err
+		}
+	}
+	return rows, nil
+}
+
+func (r *TaskRuntime) waitTasks(ctx context.Context, scope string, ids []string, allowed map[string]bool, all bool) ([]TaskInfo, error) {
 	ticker := time.NewTicker(r.cfg.PollInterval)
 	defer ticker.Stop()
+	var last []TaskInfo
 	for {
 		r.mu.Lock()
 		changed := r.changed
 		r.mu.Unlock()
-		rows, err := r.Read(scope, ids, allowed)
+		rows, err := r.ReadTasks(ctx, scope, ids, allowed)
 		if err != nil {
-			return nil, err
+			return last, err
 		}
+		last = rows
 		finished := 0
 		for _, row := range rows {
 			if taskTerminal(row.State) {
@@ -927,10 +965,7 @@ func (r *TaskRuntime) Wait(ctx context.Context, scope string, ids []string, allo
 					select {
 					case <-local.done:
 					case <-ctx.Done():
-						return nil, ctx.Err()
-					case <-timer.C:
-						// 回执已可见而原执行器仍在补写收尾时，短等期限仍须生效。
-						return rows, nil
+						return rows, ctx.Err()
 					}
 				}
 			}
@@ -938,11 +973,7 @@ func (r *TaskRuntime) Wait(ctx context.Context, scope string, ids []string, allo
 		}
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-r.ctx.Done():
-			return nil, r.ctx.Err()
-		case <-timer.C:
-			return r.Read(scope, ids, allowed)
+			return rows, ctx.Err()
 		case <-changed:
 		case <-ticker.C:
 		}
